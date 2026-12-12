@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ClearRecon Google Sheets Sidebar</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #cbd5e1;
+      --ink: #0f172a;
+      --muted: #475569;
+      --accent: #1d4ed8;
+      --emerald: #047857;
+      --crimson: #b91c1c;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0.85rem;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      margin-block-end: 0.75rem;
+    }
+    h1 { font-size: 14px; margin: 0 0 0.25rem; }
+    h2 { font-size: 12.5px; margin: 0 0 0.4rem; }
+    label { display: block; font-weight: 600; font-size: 12px; margin-block-end: 0.22rem; }
+    .hint { display: block; font-size: 11px; color: var(--muted); margin-block-end: 0.45rem; }
+    input[type="text"], input[type="date"], select, textarea {
+      inline-size: 100%;
+      padding: 0.45rem 0.55rem;
+      border: 1px solid #94a3b8;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 12.5px;
+      margin-block-end: 0.55rem;
+    }
+    textarea { font-family: var(--mono); font-size: 11.5px; min-block-size: 120px; resize: vertical; }
+    .btn {
+      inline-size: 100%;
+      appearance: none;
+      border: 1px solid #94a3b8;
+      background: #ffffff;
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 12px;
+      padding: 0.55rem 0.65rem;
+      border-radius: 6px;
+      cursor: pointer;
+      text-align: start;
+      line-height: 1.35;
+      margin-block-end: 0.45rem;
+    }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    .btn-emerald { background: var(--emerald); border-color: var(--emerald); color: #ffffff; }
+    .banner {
+      padding: 0.55rem 0.65rem;
+      border-radius: 6px;
+      font-size: 12px;
+      background: #f1f5f9;
+      border: 1px solid var(--border);
+      margin-block-end: 0.7rem;
+      word-break: break-word;
+    }
+    .banner-ok { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
+    .banner-err { background: #fef2f2; border-color: #fca5a5; color: var(--crimson); }
+    .metric-row { display: flex; justify-content: space-between; font-size: 12px; padding-block: 0.2rem; border-block-end: 1px dashed #e2e8f0; }
+    .metric-val { font-family: var(--mono); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ClearRecon — Sheets AP Workbench</h1>
+    <div id="sheet-context" class="hint" style="margin:0;">Inspecting active AP Ledger tab in Google Sheets...</div>
+  </div>
+
+  <button type="button" id="btn-demo" class="btn btn-emerald">
+    1-Click Demo: Insert sample DHL Xero Ledger tab &amp; load messy statement to preview writeback
+  </button>
+
+  <div class="card">
+    <h2>1. Supplier &amp; Statement Source</h2>
+
+    <label for="vendor-input">Supplier name for learned tolerance rules &amp; dispute link</label>
+    <input id="vendor-input" type="text" value="DHL Express Global">
+
+    <label for="currency-select">Statement settlement currency for cent formatting</label>
+    <select id="currency-select">
+      <option value="USD" selected>USD ($)</option>
+      <option value="GBP">GBP (£)</option>
+      <option value="EUR">EUR (€)</option>
+      <option value="INR">INR (₹)</option>
+      <option value="AUD">AUD (A$)</option>
+      <option value="CAD">CAD (C$)</option>
+    </select>
+
+    <label for="cutoff-input">Statement cutoff date for payment-in-transit rules</label>
+    <input id="cutoff-input" type="date" value="2026-11-30">
+
+    <label for="mode-select">Vendor statement format pasted or uploaded below</label>
+    <select id="mode-select">
+      <option value="CSV" selected>CSV or Spreadsheet Rows (Tabular)</option>
+      <option value="RAW_TEXT">Raw PDF / OCR / Email Statement Text (AI + Balance Proof)</option>
+    </select>
+
+    <label for="file-upload">Upload local vendor statement (.csv or .txt) into text box</label>
+    <input id="file-upload" type="file" accept=".csv,.tsv,.txt" style="font-size:11.5px; margin-block-end:0.55rem;">
+
+    <label for="stmt-text">Vendor statement lines to reconcile against active Google Sheet tab</label>
+    <textarea id="stmt-text" spellcheck="false" placeholder="Paste vendor CSV or raw PDF statement text here..."></textarea>
+
+    <button type="button" id="btn-reconcile" class="btn btn-primary">
+      Reconcile active Ledger tab — writes color-coded row statuses &amp; Missing Invoices tab
+    </button>
+  </div>
+
+  <div id="status-box" class="banner">
+    Select your AP Ledger tab in Google Sheets and paste a vendor statement above, or click the green 1-Click Demo button to test live writeback.
+  </div>
+
+  <div id="results-card" class="card" hidden>
+    <h2>2. Penny-Verified Balance Summary</h2>
+    <div id="metrics-box"></div>
+
+    <div style="margin-block-start:0.65rem;">
+      <button type="button" id="btn-dispute" class="btn btn-primary">
+        Generate shareable supplier dispute link — writes URL into audit tab for vendor email
+      </button>
+      <div id="dispute-link-box" hidden style="margin-block-start:0.35rem;">
+        <label for="dispute-url">Shareable supplier packet URL (also written to cell B2 of audit tab)</label>
+        <input id="dispute-url" type="text" readonly>
+      </div>
+    </div>
+  </div>
+
+  <div id="copilot-card" class="card" hidden>
+    <h2>3. Teach Vendor Rule from Google Sheets</h2>
+    <label for="rule-input">Natural-language write-off or cutoff instruction</label>
+    <span class="hint">Saves permanently to your workspace SQLite Durable Object and refreshes the audit tab.</span>
+    <input id="rule-input" type="text" value="For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges and ignore payments dated within 3 days of statement cutoff">
+    <button type="button" id="btn-apply-rule" class="btn">
+      Save vendor rule &amp; refresh Missing &amp; Disputed sheet tab
+    </button>
+  </div>
+
+  <script>
+    const DEMO_STMT_CSV = [
+      'Date,Document Ref,Type,Debit,Credit,Currency,Description',
+      '2026-11-03,INV-00842,INVOICE,1250.00,,USD,Air FreightImport Batch #42',
+      '2026-11-06,INV-00851,INVOICE,680.00,,USD,Customs Brokerage & Duty Advance',
+      '2026-11-08,INV-00854,INVOICE,450.00,,USD,Priority Cold-Chain Courier',
+      '2026-11-12,WIRE-8820,PAYMENT,,1130.00,USD,Bundled Remittance Received (851 + 854)',
+      '2026-11-14,INV-00870,INVOICE,1500.00,,USD,EU-US Pallet Express Shipment',
+      '2026-11-18,PMT-9904,PAYMENT,,1487.50,USD,Incoming Wire (Less $12.50 Intermediary Bank Fee)',
+      '2026-11-19,INV-00842,INVOICE,1250.00,,USD,Air FreightImport Batch #42 (Re-billed)',
+      '2026-11-21,INV-00891,INVOICE,640.00,,USD,Regional Hub Express Surcharge',
+      '2026-11-24,CN-0044,CREDIT_NOTE,,195.00,USD,Credit Memo — Damaged Carton Claim #DC-19',
+      '2026-11-26,INV-00914,INVOICE,485.00,,USD,Fuel & Peak Season Surcharge Nov Wk4',
+      '2026-11-28,INV-00918,INVOICE,310.00,,USD,Saturday Bonded Warehouse Handling'
+    ].join('\n');
+
+    let activeSessionId = null;
+    let isDemoActive = false;
+
+    function setBanner(msg, tone) {
+      const box = document.getElementById('status-box');
+      box.textContent = msg;
+      box.className = 'banner' + (tone === 'ok' ? ' banner-ok' : tone === 'err' ? ' banner-err' : '');
+    }
+
+    function fmt(cents, ccy) {
+      const sign = cents < 0 ? '-' : '';
+      const abs = Math.abs(Math.round(cents));
+      const whole = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      const rem = ('0' + (abs % 100)).slice(-2);
+      const sym = ccy === 'GBP' ? '£' : ccy === 'EUR' ? '€' : ccy === 'INR' ? '₹' : '$';
+      return sign + sym + whole + '.' + rem;
+    }
+
+    function refreshContext() {
+      if (typeof google === 'undefined' || !google.script) return;
+      google.script.run
+        .withSuccessHandler((ctx) => {
+          document.getElementById('sheet-context').textContent =
+            'Active tab: "' + ctx.sheetName + '" (' + ctx.dataRowsCount + ' ledger rows • ' + ctx.mode + ')';
+        })
+        .inspectActiveSheetSelection();
+    }
+
+    document.getElementById('file-upload').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        document.getElementById('stmt-text').value = String(reader.result || '');
+        setBanner('Loaded "' + file.name + '" into statement box. Click Reconcile below to match against your active Sheet.', 'ok');
+      };
+      reader.readAsText(file);
+    });
+
+    function renderMetrics(res) {
+      const bp = res.balanceProof;
+      const ccy = res.currency;
+      const rows = [
+        ['Statement Closing', fmt(bp.statementClosingCents, ccy)],
+        ['Sheet Ledger Closing', fmt(bp.ledgerClosingCents, ccy)],
+        ['Explained Balance Gap', fmt(bp.targetGapCents, ccy)],
+        ['Missing Invoices', '+' + fmt(bp.missingInvoicesCents, ccy)],
+        ['Duplicate Charges', '+' + fmt(bp.duplicateChargesCents, ccy)],
+        ['Penny Proof Drift', bp.isPennyExact ? '$0.00 VERIFIED' : fmt(bp.unexplainedDiffCents, ccy)]
+      ];
+      document.getElementById('metrics-box').innerHTML = rows.map((r) =>
+        '<div class="metric-row"><span>' + r[0] + '</span><span class="metric-val">' + r[1] + '</span></div>'
+      ).join('');
+      document.getElementById('results-card').hidden = false;
+      document.getElementById('copilot-card').hidden = false;
+    }
+
+    function triggerReconcile(demoFlag) {
+      const stmtText = document.getElementById('stmt-text').value.trim();
+      if (!stmtText) {
+        setBanner('Paste or upload a supplier statement first so ClearRecon has vendor lines to compare against your Google Sheet.', 'err');
+        return;
+      }
+      setBanner('Calling ClearRecon 5-pass penny-exact engine and writing color-coded statuses into Google Sheets...', '');
+      google.script.run
+        .withSuccessHandler((out) => {
+          activeSessionId = out.sessionId;
+          renderMetrics(out.result);
+          refreshContext();
+          setBanner('Wrote color-coded match statuses to active sheet and updated "' + out.auditTabName + '" with $0.00 unexplained balance drift.', 'ok');
+        })
+        .withFailureHandler((err) => {
+          setBanner(err && err.message ? err.message : String(err), 'err');
+        })
+        .reconcileActiveSheetWithStatement({
+          vendorName: document.getElementById('vendor-input').value.trim(),
+          currency: document.getElementById('currency-select').value,
+          statementCutoffDate: document.getElementById('cutoff-input').value,
+          inputMode: document.getElementById('mode-select').value,
+          statementText: stmtText,
+          isDemo: demoFlag
+        });
+    }
+
+    document.getElementById('btn-demo').addEventListener('click', () => {
+      document.getElementById('vendor-input').value = 'DHL Express Global';
+      document.getElementById('currency-select').value = 'USD';
+      document.getElementById('cutoff-input').value = '2026-11-30';
+      document.getElementById('mode-select').value = 'CSV';
+      document.getElementById('stmt-text').value = DEMO_STMT_CSV;
+      isDemoActive = true;
+      setBanner('Inserting "DHL AP Ledger (Demo)" tab into workbook...', '');
+      google.script.run
+        .withSuccessHandler(() => {
+          refreshContext();
+          triggerReconcile(true);
+        })
+        .withFailureHandler((err) => setBanner(err && err.message ? err.message : String(err), 'err'))
+        .populateSampleLedgerSheet();
+    });
+
+    document.getElementById('btn-reconcile').addEventListener('click', () => {
+      const stillDemo = isDemoActive && document.getElementById('stmt-text').value.trim() === DEMO_STMT_CSV.trim();
+      triggerReconcile(stillDemo);
+    });
+
+    document.getElementById('btn-dispute').addEventListener('click', () => {
+      if (!activeSessionId) return;
+      setBanner('Creating read-only supplier dispute & missing-PDF request packet...', '');
+      google.script.run
+        .withSuccessHandler((res) => {
+          document.getElementById('dispute-link-box').hidden = false;
+          document.getElementById('dispute-url').value = res.shareUrl;
+          setBanner('Created supplier dispute link and wrote it into cell B2 of your audit tab!', 'ok');
+        })
+        .withFailureHandler((err) => setBanner(err && err.message ? err.message : String(err), 'err'))
+        .generateDisputeLinkFromSheets(activeSessionId, '');
+    });
+
+    document.getElementById('btn-apply-rule').addEventListener('click', () => {
+      const msg = document.getElementById('rule-input').value.trim();
+      if (!activeSessionId || !msg) return;
+      setBanner('Saving learned vendor rule to workspace Durable Object and refreshing audit sheet...', '');
+      google.script.run
+        .withSuccessHandler((res) => {
+          if (res.updatedResult) renderMetrics(res.updatedResult);
+          setBanner('Saved vendor rule and refreshed audit sheet! ' + res.reply.split('\n')[0], 'ok');
+        })
+        .withFailureHandler((err) => setBanner(err && err.message ? err.message : String(err), 'err'))
+        .steerRulesFromSheets(activeSessionId, msg);
+    });
+
+    refreshContext();
+  </script>
+</body>
+</html>

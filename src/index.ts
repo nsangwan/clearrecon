@@ -1,0 +1,857 @@
+import { extractUnstructuredStatement } from "./ai/extractor";
+import type { LearnedRulePatch } from "./ai/copilot";
+import { ReconWorkspaceDO } from "./do/ReconWorkspaceDO";
+import {
+  buildDisputePacketFromResult,
+  generateSecureHexToken,
+  type DisputePacket,
+  type SupplierResponseNote,
+} from "./do/workspaceStore";
+import { DEMO_STATEMENT_CSV } from "./engine/demo";
+import { parseMoneyToCents } from "./engine/money";
+import { normalizeDate, normalizeInvoiceRef } from "./engine/normalize";
+import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
+import { exportAccountingCsv, reconcileStatementVsLedger } from "./engine/reconcile";
+import type {
+  ApLedgerLine,
+  CsvExportTarget,
+  LedgerSourceFormat,
+  ReconciliationResult,
+  StatementLineType,
+  SupplierStatementLine,
+} from "./engine/types";
+import { renderDisputePacketHtml } from "./ui/disputePage";
+import {
+  renderPrivacyPage,
+  renderSheetsAddonPage,
+  renderSupportPage,
+  renderTermsPage,
+} from "./ui/staticPages";
+import { renderWorkbenchHtml } from "./ui/workbenchPage";
+import { verifyWebhookHmac } from "./webhooks/verify";
+
+export { ReconWorkspaceDO };
+
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, Authorization",
+};
+
+function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+      ...(extraHeaders ?? {}),
+    },
+  });
+}
+
+function htmlResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function getOptionalSecret(
+  env: Env,
+  secretName: "POLAR_WEBHOOK_SECRET" | "DODO_WEBHOOK_SECRET"
+): string | undefined {
+  const value = Reflect.get(env, secretName);
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function sanitizeWorkspaceId(raw: string | null | undefined): string {
+  if (!raw) return generateSecureHexToken("anon", 8);
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+  return cleaned.length >= 4 ? cleaned : generateSecureHexToken("anon", 8);
+}
+
+async function readBoundedText(request: Request, maxBytes = 1_500_000): Promise<string> {
+  const contentLength = Number.parseInt(request.headers.get("content-length") || "0", 10);
+  if (contentLength > maxBytes) {
+    throw new Error(`Request payload exceeds maximum size of ${maxBytes} bytes.`);
+  }
+  const text = await request.text();
+  if (text.length > maxBytes) {
+    throw new Error(`Request payload exceeds maximum size of ${maxBytes} bytes.`);
+  }
+  return text;
+}
+
+async function computeStatementFingerprint(
+  vendorName: string,
+  lines: SupplierStatementLine[]
+): Promise<string> {
+  const canonical =
+    vendorName.trim().toLowerCase() +
+    "|" +
+    lines
+      .map((l) => `${l.date}:${l.normalizedRef}:${l.type}:${l.amountCents}`)
+      .sort()
+      .join(";");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 12)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+interface RawLineInput {
+  id?: string;
+  date?: string;
+  reference?: string;
+  type?: string;
+  amount?: string | number;
+  amountCents?: number;
+  debit?: string | number;
+  credit?: string | number;
+  currency?: string;
+  description?: string;
+}
+
+function normalizeJsonStatementLines(
+  items: RawLineInput[],
+  defaultCurrency: string
+): SupplierStatementLine[] {
+  const out: SupplierStatementLine[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    let amountCents = 0;
+    let signedHint = 1;
+    if (typeof it.amountCents === "number" && Number.isFinite(it.amountCents)) {
+      amountCents = Math.abs(Math.trunc(it.amountCents));
+      signedHint = it.amountCents < 0 ? -1 : 1;
+    } else if (it.debit !== undefined || it.credit !== undefined) {
+      const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;
+      const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
+      amountCents = Math.abs(dr - cr);
+      signedHint = dr >= cr ? 1 : -1;
+    } else if (it.amount !== undefined) {
+      const parsed = parseMoneyToCents(it.amount);
+      amountCents = Math.abs(parsed);
+      signedHint = parsed < 0 ? -1 : 1;
+    }
+    if (amountCents === 0) continue;
+
+    const rawType = (it.type || "").toUpperCase();
+    const reference = (it.reference || `STMT-${i + 1}`).trim();
+    const type: StatementLineType =
+      rawType === "CREDIT_NOTE"
+        ? "CREDIT_NOTE"
+        : rawType === "PAYMENT"
+          ? "PAYMENT"
+          : rawType === "INVOICE"
+            ? "INVOICE"
+            : signedHint < 0
+              ? /^(?:CN|CRN)/i.test(reference)
+                ? "CREDIT_NOTE"
+                : "PAYMENT"
+              : "INVOICE";
+    const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
+
+    out.push({
+      id: it.id || `stmt-${i + 1}`,
+      date: normalizeDate(it.date),
+      reference,
+      normalizedRef: normalizeInvoiceRef(reference),
+      type,
+      amountCents,
+      payableDeltaCents,
+      currency: (it.currency || defaultCurrency).toUpperCase(),
+      description: it.description,
+    });
+  }
+  return out;
+}
+
+function normalizeJsonLedgerLines(
+  items: RawLineInput[],
+  defaultCurrency: string
+): ApLedgerLine[] {
+  const out: ApLedgerLine[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    let amountCents = 0;
+    let signedHint = 1;
+    if (typeof it.amountCents === "number" && Number.isFinite(it.amountCents)) {
+      amountCents = Math.abs(Math.trunc(it.amountCents));
+      signedHint = it.amountCents < 0 ? -1 : 1;
+    } else if (it.amount !== undefined) {
+      const parsed = parseMoneyToCents(it.amount);
+      amountCents = Math.abs(parsed);
+      signedHint = parsed < 0 ? -1 : 1;
+    } else if (it.credit !== undefined || it.debit !== undefined) {
+      const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
+      const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;
+      amountCents = Math.abs(cr - dr);
+      signedHint = cr >= dr ? 1 : -1;
+    }
+    if (amountCents === 0) continue;
+
+    const rawType = (it.type || "").toUpperCase();
+    const reference = (it.reference || `LED-${i + 1}`).trim();
+    const type: StatementLineType =
+      rawType === "CREDIT_NOTE"
+        ? "CREDIT_NOTE"
+        : rawType === "PAYMENT"
+          ? "PAYMENT"
+          : rawType === "INVOICE"
+            ? "INVOICE"
+            : signedHint < 0
+              ? /^(?:CN|CRN|DN)/i.test(reference)
+                ? "CREDIT_NOTE"
+                : "PAYMENT"
+              : "INVOICE";
+    const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
+
+    out.push({
+      id: it.id || `led-${i + 1}`,
+      date: normalizeDate(it.date),
+      reference,
+      normalizedRef: normalizeInvoiceRef(reference),
+      type,
+      amountCents,
+      payableDeltaCents,
+      currency: (it.currency || defaultCurrency).toUpperCase(),
+      description: it.description,
+    });
+  }
+  return out;
+}
+
+function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>): string | null {
+  const candidates: unknown[] = [];
+  const data =
+    typeof payload.data === "object" && payload.data !== null
+      ? (payload.data as Record<string, unknown>)
+      : {};
+  const metaTop =
+    typeof payload.metadata === "object" && payload.metadata !== null
+      ? (payload.metadata as Record<string, unknown>)
+      : {};
+  const metaData =
+    typeof data.metadata === "object" && data.metadata !== null
+      ? (data.metadata as Record<string, unknown>)
+      : {};
+  const customFields =
+    typeof data.custom_field_data === "object" && data.custom_field_data !== null
+      ? (data.custom_field_data as Record<string, unknown>)
+      : {};
+
+  candidates.push(
+    metaData.workspace_id,
+    metaData.workspaceId,
+    customFields.workspace_id,
+    customFields.workspaceId,
+    metaTop.workspace_id,
+    metaTop.workspaceId,
+    data.external_customer_id,
+    payload.workspace_id
+  );
+
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim().length >= 3) {
+      return sanitizeWorkspaceId(c);
+    }
+  }
+  return null;
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const { pathname } = url;
+    const method = request.method.toUpperCase();
+
+    if (method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const publicBaseUrl = (env.PUBLIC_BASE_URL || `${url.protocol}//${url.host}`).replace(
+      /\/+$/,
+      ""
+    );
+    const workspaceId = sanitizeWorkspaceId(
+      request.headers.get("X-Workspace-Id") || url.searchParams.get("workspaceId")
+    );
+
+    console.log(
+      JSON.stringify({
+        message: "incoming_request",
+        method,
+        path: pathname,
+        workspaceId,
+      })
+    );
+
+    try {
+      // =====================================================================
+      // HTML PAGES: /, /sheets-addon, /privacy, /terms, /support, /dispute/:token
+      // =====================================================================
+      if (method === "GET" && pathname === "/") {
+        return htmlResponse(renderWorkbenchHtml(publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/sheets-addon") {
+        return htmlResponse(renderSheetsAddonPage(publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/privacy") {
+        return htmlResponse(renderPrivacyPage());
+      }
+      if (method === "GET" && pathname === "/terms") {
+        return htmlResponse(renderTermsPage());
+      }
+      if (method === "GET" && pathname === "/support") {
+        return htmlResponse(renderSupportPage(publicBaseUrl));
+      }
+
+      const disputeViewMatch = pathname.match(/^\/dispute\/([a-zA-Z0-9_-]{6,80})$/);
+      if (method === "GET" && disputeViewMatch) {
+        const shareToken = disputeViewMatch[1];
+        const disputeStub = env.RECON_WORKSPACE.getByName(`dispute:${shareToken}`);
+        const packet = await disputeStub.getDisputePacket(shareToken);
+        if (!packet) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                "Dispute packet not found or expired. Ask the Accounts Payable sender for an updated ClearRecon packet link.",
+            },
+            404
+          );
+        }
+        const wantsJson =
+          url.searchParams.get("format") === "json" ||
+          (request.headers.get("Accept") || "").includes("application/json");
+        if (wantsJson) {
+          return jsonResponse({ ok: true, packet });
+        }
+        return htmlResponse(renderDisputePacketHtml(packet, publicBaseUrl));
+      }
+
+      // =====================================================================
+      // HEALTH & WORKSPACE STATUS API
+      // =====================================================================
+      if (method === "GET" && pathname === "/api/health") {
+        return jsonResponse({
+          ok: true,
+          service: env.APP_NAME || "ClearRecon",
+          engine: "5-pass-deterministic-integer-cents",
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/v1/workspace") {
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const status = await wsStub.getStatus(workspaceId);
+        return jsonResponse({ ok: true, workspaceId, ...status });
+      }
+
+      // =====================================================================
+      // POST /api/v1/extract-statement (Unstructured PDF / OCR / Email Text)
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/extract-statement") {
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as {
+          rawText?: string;
+          defaultCurrency?: string;
+        };
+        if (!body.rawText || !body.rawText.trim()) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                "Missing rawText: paste raw supplier PDF text, OCR lines, or email statement text so ClearRecon can extract and balance-verify lines.",
+            },
+            400
+          );
+        }
+
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const budget = await wsStub.checkAiBudget(workspaceId, 1500);
+
+        const extracted = await extractUnstructuredStatement({
+          rawText: body.rawText,
+          defaultCurrency: body.defaultCurrency || "USD",
+          ai: env.AI,
+          allowAi: budget.allowed,
+        });
+
+        const entitlement =
+          extracted.tokensUsed > 0
+            ? await wsStub.recordAiUsage(workspaceId, extracted.tokensUsed)
+            : budget.entitlement;
+
+        return jsonResponse({
+          ok: true,
+          workspaceId,
+          extracted,
+          entitlement,
+        });
+      }
+
+      // =====================================================================
+      // POST /api/v1/reconcile (5-Pass Deterministic Matcher + DO Persistence)
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/reconcile") {
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as {
+          vendorName?: string;
+          currency?: string;
+          statementCutoffDate?: string;
+          forceLedgerFormat?: LedgerSourceFormat;
+          statementCsv?: string;
+          ledgerCsv?: string;
+          statementRawText?: string;
+          statementLines?: RawLineInput[];
+          ledgerLines?: RawLineInput[];
+          statementOpeningCents?: number;
+          ledgerOpeningCents?: number;
+          sessionId?: string;
+          isDemo?: boolean;
+        };
+
+        const currency = (body.currency || "USD").toUpperCase();
+        let statementLines: SupplierStatementLine[] = [];
+        let ledgerLines: ApLedgerLine[] = [];
+        let statementOpeningCents = body.statementOpeningCents ?? 0;
+        let ledgerOpeningCents = body.ledgerOpeningCents ?? 0;
+        let detectedLedgerFormat: LedgerSourceFormat = body.forceLedgerFormat ?? "GENERIC_CSV";
+        const warnings: string[] = [];
+
+        if (Array.isArray(body.statementLines) && body.statementLines.length > 0) {
+          statementLines = normalizeJsonStatementLines(body.statementLines, currency);
+        } else if (typeof body.statementCsv === "string" && body.statementCsv.trim() !== "") {
+          const parsedStmt = parseStatementCsv(body.statementCsv, currency);
+          statementLines = parsedStmt.lines;
+          if (body.statementOpeningCents === undefined) {
+            statementOpeningCents = parsedStmt.openingBalanceCents;
+          }
+          warnings.push(...parsedStmt.warnings);
+          // Fallback to unstructured extractor if raw text was pasted into CSV field
+          if (statementLines.length === 0) {
+            const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+            const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
+            const ext = await extractUnstructuredStatement({
+              rawText: body.statementCsv,
+              defaultCurrency: currency,
+              ai: env.AI,
+              allowAi: budget.allowed,
+            });
+            statementLines = ext.lines;
+            statementOpeningCents = ext.openingBalanceCents;
+            if (ext.tokensUsed > 0) {
+              ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
+            }
+          }
+        } else if (
+          typeof body.statementRawText === "string" &&
+          body.statementRawText.trim() !== ""
+        ) {
+          const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+          const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
+          const ext = await extractUnstructuredStatement({
+            rawText: body.statementRawText,
+            defaultCurrency: currency,
+            ai: env.AI,
+            allowAi: budget.allowed,
+          });
+          statementLines = ext.lines;
+          statementOpeningCents = ext.openingBalanceCents;
+          if (ext.tokensUsed > 0) {
+            ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
+          }
+        }
+
+        if (Array.isArray(body.ledgerLines) && body.ledgerLines.length > 0) {
+          ledgerLines = normalizeJsonLedgerLines(body.ledgerLines, currency);
+        } else if (typeof body.ledgerCsv === "string" && body.ledgerCsv.trim() !== "") {
+          const parsedLed = parseLedgerCsv(body.ledgerCsv, body.forceLedgerFormat, currency);
+          ledgerLines = parsedLed.lines;
+          detectedLedgerFormat = parsedLed.format;
+          if (body.ledgerOpeningCents === undefined) {
+            ledgerOpeningCents = parsedLed.openingBalanceCents;
+          }
+          warnings.push(...parsedLed.warnings);
+        }
+
+        if (statementLines.length === 0 && ledgerLines.length === 0) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                "No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays.",
+            },
+            400
+          );
+        }
+
+        const vendorName =
+          body.vendorName?.trim() ||
+          ledgerLines.find((l) => l.vendorName)?.vendorName ||
+          "Supplier";
+        const isBuiltInDemo =
+          Boolean(body.isDemo) &&
+          typeof body.statementCsv === "string" &&
+          body.statementCsv.trim() === DEMO_STATEMENT_CSV.trim();
+
+        const fingerprint = await computeStatementFingerprint(vendorName, statementLines);
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const rpcRes = await wsStub.runReconciliation({
+          workspaceId,
+          sessionId: body.sessionId,
+          vendorName,
+          currency,
+          statementCutoffDate: body.statementCutoffDate,
+          statementOpeningCents,
+          ledgerOpeningCents,
+          detectedLedgerFormat,
+          statementLines,
+          ledgerLines,
+          statementFingerprint: fingerprint,
+          isDemo: isBuiltInDemo,
+          warnings,
+        });
+
+        if (!rpcRes.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: rpcRes.code,
+              message: rpcRes.message,
+              entitlement: rpcRes.entitlement,
+            },
+            402
+          );
+        }
+
+        return jsonResponse({
+          ok: true,
+          workspaceId,
+          sessionId: rpcRes.sessionId,
+          result: rpcRes.result,
+          entitlement: rpcRes.entitlement,
+          vendorRules: rpcRes.vendorRules,
+        });
+      }
+
+      // =====================================================================
+      // POST /api/v1/chat (Interactive Exception Co-Pilot & Learned Vendor Rules)
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/chat") {
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as {
+          sessionId?: string;
+          message?: string;
+        };
+        if (!body.sessionId || !body.message?.trim()) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                "Provide both sessionId and message so the Co-Pilot can inspect your active reconciliation or persist a learned vendor rule.",
+            },
+            400
+          );
+        }
+
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const chatRes = await wsStub.chatAndSteer({
+          workspaceId,
+          sessionId: body.sessionId,
+          message: body.message,
+        });
+
+        return jsonResponse({ workspaceId, ...chatRes }, chatRes.ok ? 200 : 404);
+      }
+
+      // =====================================================================
+      // POST /api/v1/rules & DELETE /api/v1/rules/:id
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/rules") {
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as LearnedRulePatch & { sessionId?: string };
+        if (!body.vendorName?.trim()) {
+          return jsonResponse({ ok: false, error: "vendorName is required to save a vendor rule." }, 400);
+        }
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const saved = await wsStub.upsertRuleAndRerun(workspaceId, body, body.sessionId);
+        return jsonResponse({ ok: true, workspaceId, ...saved });
+      }
+
+      const deleteRuleMatch = pathname.match(/^\/api\/v1\/rules\/([a-zA-Z0-9_-]+)$/);
+      if (method === "DELETE" && deleteRuleMatch) {
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const afterDelete = await wsStub.deleteRule(workspaceId, deleteRuleMatch[1]);
+        return jsonResponse({ ok: true, workspaceId, ...afterDelete });
+      }
+
+      // =====================================================================
+      // POST /api/v1/disputes & POST /api/v1/disputes/:token/respond
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/disputes") {
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as {
+          sessionId?: string;
+          companyName?: string;
+          contactEmail?: string;
+          result?: ReconciliationResult;
+          vendorName?: string;
+          currency?: string;
+          statementCsv?: string;
+          ledgerCsv?: string;
+        };
+
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        let directResult = body.result;
+
+        // Allow 1-call dispute creation directly from statementCsv + ledgerCsv as well as sessionId
+        if (!directResult && !body.sessionId && body.statementCsv && body.ledgerCsv) {
+          const ccy = (body.currency || "USD").toUpperCase();
+          const sParsed = parseStatementCsv(body.statementCsv, ccy);
+          const lParsed = parseLedgerCsv(body.ledgerCsv, undefined, ccy);
+          directResult = reconcileStatementVsLedger({
+            vendorName: body.vendorName || "Supplier",
+            currency: ccy,
+            detectedLedgerFormat: lParsed.format,
+            statementOpeningCents: sParsed.openingBalanceCents,
+            ledgerOpeningCents: lParsed.openingBalanceCents,
+            statementLines: sParsed.lines,
+            ledgerLines: lParsed.lines,
+          });
+        }
+
+        const shareToken = generateSecureHexToken("cr", 14);
+        let packet: DisputePacket | null = await wsStub.createDisputeFromSession({
+          shareToken,
+          workspaceId,
+          sessionId: body.sessionId,
+          companyName: body.companyName || "Accounts Payable Team",
+          contactEmail: body.contactEmail,
+          directResult,
+        });
+
+        if (!packet && directResult) {
+          packet = buildDisputePacketFromResult({
+            shareToken,
+            workspaceId,
+            companyName: body.companyName || "Accounts Payable Team",
+            contactEmail: body.contactEmail,
+            result: directResult,
+          });
+        }
+
+        if (!packet) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                "Could not locate reconciliation session to build dispute packet. Pass a valid sessionId, result object, or statementCsv + ledgerCsv.",
+            },
+            404
+          );
+        }
+
+        // Persist in dedicated dispute:<shareToken> DO atom so public GET /dispute/:shareToken routes in O(1)
+        const disputeStub = env.RECON_WORKSPACE.getByName(`dispute:${shareToken}`);
+        await disputeStub.saveDisputePacket(packet);
+
+        const shareUrl = `${publicBaseUrl}/dispute/${shareToken}`;
+        return jsonResponse({
+          ok: true,
+          shareToken,
+          shareUrl,
+          packet,
+        });
+      }
+
+      const respondMatch = pathname.match(/^\/api\/v1\/disputes\/([a-zA-Z0-9_-]{6,80})\/respond$/);
+      if (method === "POST" && respondMatch) {
+        const shareToken = respondMatch[1];
+        const rawBody = await readBoundedText(request, 64_000);
+        const body = JSON.parse(rawBody || "{}") as {
+          authorName?: string;
+          statusTag?: SupplierResponseNote["statusTag"];
+          message?: string;
+        };
+        if (!body.message || !body.message.trim()) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: "Supplier response message cannot be empty.",
+            },
+            400
+          );
+        }
+        const allowedTags: SupplierResponseNote["statusTag"][] = [
+          "PDF_SENT",
+          "CREDIT_ISSUED",
+          "PAYMENT_LOCATED",
+          "GENERAL_NOTE",
+        ];
+        const statusTag = allowedTags.includes(body.statusTag as SupplierResponseNote["statusTag"])
+          ? (body.statusTag as SupplierResponseNote["statusTag"])
+          : "GENERAL_NOTE";
+
+        const disputeStub = env.RECON_WORKSPACE.getByName(`dispute:${shareToken}`);
+        const updated = await disputeStub.addSupplierResponse(shareToken, {
+          authorName: body.authorName || "Supplier AR Desk",
+          statusTag,
+          message: body.message,
+        });
+        if (!updated) {
+          return jsonResponse({ ok: false, error: "Dispute packet not found." }, 404);
+        }
+        return jsonResponse({ ok: true, packet: updated });
+      }
+
+      // =====================================================================
+      // POST /api/v1/export-csv (Xero / QuickBooks Online / Tally Adjustments)
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/export-csv") {
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as {
+          sessionId?: string;
+          target?: CsvExportTarget;
+          result?: ReconciliationResult;
+        };
+        const target: CsvExportTarget =
+          body.target === "QUICKBOOKS_ONLINE" || body.target === "TALLY" ? body.target : "XERO";
+
+        let result = body.result;
+        if (!result && body.sessionId) {
+          const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+          const sess = await wsStub.getSession(body.sessionId);
+          result = sess?.result;
+        }
+        if (!result) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: "Reconciliation session not found for CSV export.",
+            },
+            404
+          );
+        }
+
+        const csv = exportAccountingCsv(result, target);
+        return new Response(csv, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="clearrecon-${target.toLowerCase()}-adjustments.csv"`,
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      // =====================================================================
+      // BILLING WEBHOOKS: /api/webhooks/polar & /api/webhooks/dodo
+      // =====================================================================
+      if (
+        method === "POST" &&
+        (pathname === "/api/webhooks/polar" || pathname === "/api/webhooks/dodo")
+      ) {
+        const provider = pathname.endsWith("/polar") ? "polar" : "dodo";
+        const secretName =
+          provider === "polar" ? "POLAR_WEBHOOK_SECRET" : "DODO_WEBHOOK_SECRET";
+        const secret = getOptionalSecret(env, secretName);
+
+        if (!secret) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: `${secretName} is not configured on this Worker.`,
+            },
+            503
+          );
+        }
+
+        const rawBody = await readBoundedText(request, 256_000);
+        const verification = await verifyWebhookHmac({
+          provider,
+          headers: request.headers,
+          rawBody,
+          secret,
+        });
+
+        if (!verification.valid) {
+          console.error(
+            JSON.stringify({
+              message: "webhook_hmac_rejected",
+              provider,
+              reason: verification.reason,
+            })
+          );
+          return jsonResponse(
+            {
+              ok: false,
+              error: verification.reason || "Invalid webhook HMAC signature.",
+            },
+            401
+          );
+        }
+
+        const payload = JSON.parse(rawBody || "{}") as Record<string, unknown>;
+        const targetWorkspaceId = extractWorkspaceIdFromWebhookPayload(payload);
+        if (!targetWorkspaceId) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: "Webhook payload missing metadata.workspace_id.",
+            },
+            400
+          );
+        }
+
+        const eventType =
+          typeof payload.type === "string"
+            ? payload.type
+            : typeof payload.event_type === "string"
+              ? payload.event_type
+              : "subscription.active";
+        const dataObj =
+          typeof payload.data === "object" && payload.data !== null
+            ? (payload.data as Record<string, unknown>)
+            : {};
+        const customerId =
+          typeof dataObj.customer_id === "string" ? dataObj.customer_id : undefined;
+
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${targetWorkspaceId}`);
+        const applied = await wsStub.applyBillingWebhook({
+          eventId: verification.eventId,
+          provider,
+          eventType,
+          workspaceId: targetWorkspaceId,
+          customerId,
+        });
+
+        return jsonResponse({
+          ok: true,
+          provider,
+          duplicate: applied.duplicate,
+          entitlement: applied.entitlement,
+        });
+      }
+
+      return jsonResponse({ ok: false, error: `Route not found: ${method} ${pathname}` }, 404);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unexpected internal error";
+      console.error(
+        JSON.stringify({
+          message: "unhandled_worker_error",
+          method,
+          path: pathname,
+          error: message,
+        })
+      );
+      return jsonResponse({ ok: false, error: message }, 500);
+    }
+  },
+} satisfies ExportedHandler<Env>;

@@ -1,0 +1,21 @@
+{
+  "name": "clearrecon",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ClearRecon — Deterministic Penny-Exact Supplier Statement & AP Reconciliation Workbench + Google Sheets Add-on on Cloudflare Workers & Durable Objects",
+  "type": "module",
+  "scripts": {
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "build": "wrangler types && tsc --noEmit && wrangler deploy --dry-run --outdir=dist",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8",
+    "wrangler": "^4.172.1"
+  }
+}

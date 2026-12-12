@@ -1,0 +1,669 @@
+import { parseMoneyToCents, parseMoneyWithDrCr } from "./money";
+import { normalizeDate, normalizeInvoiceRef } from "./normalize";
+import type {
+  ApLedgerLine,
+  LedgerSourceFormat,
+  StatementLineType,
+  SupplierStatementLine,
+} from "./types";
+
+/**
+ * Parses CSV or TSV text into rows of string cells, handling quoted newlines,
+ * escaped double quotes (""), UTF-8 BOM, and auto-detecting comma vs tab vs semicolon delimiters.
+ */
+export function parseDelimitedTable(rawText: string): string[][] {
+  const cleaned = rawText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!cleaned.trim()) return [];
+
+  const delimiter = detectDelimiter(cleaned);
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (cleaned[i + 1] === '"') {
+          currentCell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentCell += ch;
+      }
+    } else if (ch === '"' && currentCell.trim() === "") {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      currentRow.push(currentCell.trim());
+      currentCell = "";
+    } else if (ch === "\n") {
+      currentRow.push(currentCell.trim());
+      if (currentRow.some((c) => c !== "")) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentCell = "";
+    } else {
+      currentCell += ch;
+    }
+  }
+
+  if (currentCell !== "" || currentRow.length > 0) {
+    currentRow.push(currentCell.trim());
+    if (currentRow.some((c) => c !== "")) {
+      rows.push(currentRow);
+    }
+  }
+
+  return rows;
+}
+
+function detectDelimiter(text: string): string {
+  const sampleLines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .slice(0, 8);
+  let tabs = 0;
+  let commas = 0;
+  let semicolons = 0;
+
+  for (const line of sampleLines) {
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '"') inQ = !inQ;
+      else if (!inQ) {
+        if (c === "\t") tabs++;
+        else if (c === ",") commas++;
+        else if (c === ";") semicolons++;
+      }
+    }
+  }
+
+  if (tabs > commas && tabs >= sampleLines.length) return "\t";
+  if (semicolons > commas && commas === 0) return ";";
+  return ",";
+}
+
+function cleanHeaderKey(h: string): string {
+  return h
+    .replace(/^\*/, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9#]+/g, " ")
+    .trim();
+}
+
+/**
+ * Finds the actual table header row when messy exports include title banner rows at top
+ * (e.g. QuickBooks / Tally / Zoho 2-4 line report headers).
+ */
+function findHeaderRowIndex(rows: string[][]): number {
+  const headerKeywords = [
+    "date",
+    "invoice",
+    "bill",
+    "num",
+    "ref",
+    "reference",
+    "vch",
+    "voucher",
+    "transaction",
+    "amount",
+    "total",
+    "debit",
+    "credit",
+    "particulars",
+    "contactname",
+  ];
+
+  let bestIdx = 0;
+  let bestScore = -1;
+  const limit = Math.min(rows.length, 10);
+
+  for (let idx = 0; idx < limit; idx++) {
+    const row = rows[idx];
+    if (row.length < 2) continue;
+    let score = 0;
+    for (const cell of row) {
+      const norm = cleanHeaderKey(cell);
+      if (!norm) continue;
+      if (headerKeywords.some((kw) => norm.includes(kw))) {
+        score++;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  }
+
+  return bestIdx;
+}
+
+export function detectLedgerFormat(headers: string[], sampleRows: string[][]): LedgerSourceFormat {
+  const rawJoined = headers.map((h) => h.trim().toLowerCase()).join(" | ");
+  const normHeaders = headers.map(cleanHeaderKey);
+
+  // 1. Xero signatures: *ContactName, *InvoiceNumber, *InvoiceDate, or ACCPAY values
+  const hasXeroStarHeader = headers.some(
+    (h) => /^\*(?:contactname|invoicenumber|invoicedate|duedate)/i.test(h.trim())
+  );
+  const hasXeroCols =
+    normHeaders.includes("contactname") &&
+    (normHeaders.includes("invoicenumber") || normHeaders.includes("invoicedate"));
+  const hasAccPayCell = sampleRows.some((r) =>
+    r.some((c) => /^(?:ACCPAY|ACCPAYCREDIT|ACCPAYPAYMENT)$/i.test(c.trim()))
+  );
+  if (hasXeroStarHeader || hasXeroCols || hasAccPayCell) {
+    return "XERO";
+  }
+
+  // 2. Tally signatures: Vch Type / Voucher Type / Vch No. / Particulars or Cr/Dr cells
+  const hasTallyHeaders =
+    normHeaders.some((h) => h === "vch type" || h === "voucher type" || h === "vch no") ||
+    (normHeaders.includes("particulars") &&
+      (normHeaders.includes("debit") || normHeaders.includes("credit") || rawJoined.includes("vch")));
+  const hasTallyDrCrAmounts =
+    sampleRows.length > 0 &&
+    sampleRows.some((r) => r.some((c) => /\d+(?:\.\d+)?\s*(?:Cr|Dr)\.?$/i.test(c.trim()))) &&
+    normHeaders.includes("particulars");
+  if (hasTallyHeaders || hasTallyDrCrAmounts) {
+    return "TALLY";
+  }
+
+  // 3. QuickBooks Online signatures: Transaction Type + Num / Open Balance / Memo/Description / A/P Paid
+  const hasQboHeaders =
+    normHeaders.includes("transaction type") &&
+    (normHeaders.includes("num") ||
+      normHeaders.includes("open balance") ||
+      normHeaders.includes("memo description") ||
+      normHeaders.includes("a p paid") ||
+      normHeaders.includes("vendor"));
+  if (hasQboHeaders) {
+    return "QUICKBOOKS_ONLINE";
+  }
+
+  // 4. Zoho Books signatures: Bill Number + Bill Date / Bill Status / BCY Total / Entity Type + Transaction#
+  const hasZohoHeaders =
+    (normHeaders.includes("bill number") &&
+      (normHeaders.includes("bill date") || normHeaders.includes("bill status"))) ||
+    normHeaders.includes("bcy total") ||
+    (normHeaders.includes("entity type") &&
+      (normHeaders.includes("transaction#") || normHeaders.includes("vendor name")));
+  if (hasZohoHeaders) {
+    return "ZOHO_BOOKS";
+  }
+
+  return "GENERIC_CSV";
+}
+
+function findCol(normHeaders: string[], candidates: string[]): number {
+  for (const cand of candidates) {
+    const exact = normHeaders.findIndex((h) => h === cand);
+    if (exact !== -1) return exact;
+  }
+  for (const cand of candidates) {
+    const partial = normHeaders.findIndex((h) => h.includes(cand));
+    if (partial !== -1) return partial;
+  }
+  return -1;
+}
+
+function isSummaryOrTotalRow(row: string[]): "OPENING" | "CLOSING" | "TOTAL" | null {
+  const joined = row.join(" ").toLowerCase();
+  if (/\b(?:opening\s+balance|balance\s+b\/f|brought\s+forward)\b/i.test(joined)) {
+    return "OPENING";
+  }
+  if (/\b(?:closing\s+balance|balance\s+c\/f|ending\s+balance|total\s+amount\s+due|balance\s+due)\b/i.test(joined)) {
+    return "CLOSING";
+  }
+  const firstNonEmpty = row.find((c) => c.trim() !== "")?.trim().toLowerCase() ?? "";
+  if (/^(?:total|grand\s+total|subtotal|sub-total)\b/.test(firstNonEmpty)) {
+    return "TOTAL";
+  }
+  return null;
+}
+
+function classifyTypeFromLabel(
+  rawType: string,
+  ref: string,
+  signedHint: number,
+  format: LedgerSourceFormat | "STATEMENT"
+): StatementLineType {
+  const t = rawType.trim().toUpperCase();
+  const r = ref.trim().toUpperCase();
+
+  if (format === "TALLY") {
+    if (t.includes("PURCHASE")) return "INVOICE";
+    if (t.includes("DEBIT NOTE") || t.includes("CREDIT NOTE")) return "CREDIT_NOTE";
+    if (t.includes("PAYMENT") || t.includes("BANK") || t.includes("CONTRA")) return "PAYMENT";
+  }
+
+  if (
+    t === "ACCPAYCREDIT" ||
+    t.includes("VENDOR CREDIT") ||
+    t.includes("CREDIT NOTE") ||
+    t.includes("CREDIT MEMO") ||
+    t === "CREDIT" ||
+    t === "CN" ||
+    t === "CRN" ||
+    (format !== "TALLY" && t.includes("DEBIT NOTE"))
+  ) {
+    return "CREDIT_NOTE";
+  }
+
+  if (
+    t === "ACCPAYPAYMENT" ||
+    t.includes("PAYMENT") ||
+    t.includes("REMITTANCE") ||
+    t.includes("WIRE") ||
+    t.includes("CHECK") ||
+    t.includes("CHEQUE") ||
+    t === "PMT" ||
+    t === "ACH"
+  ) {
+    return "PAYMENT";
+  }
+
+  if (
+    t === "ACCPAY" ||
+    t.includes("INVOICE") ||
+    t.includes("BILL") ||
+    t.includes("EXPENSE") ||
+    t.includes("CHARGE")
+  ) {
+    return "INVOICE";
+  }
+
+  // Fallback inference from reference prefix or sign
+  if (/^(?:CN|CRN|CREDIT|DN)[-_#\s0-9]/i.test(r)) return "CREDIT_NOTE";
+  if (/^(?:PMT|PAY|WIRE|ACH|CHQ|CHK|REM)[-_#\s0-9]/i.test(r)) return "PAYMENT";
+  if (signedHint < 0) return "PAYMENT";
+
+  return "INVOICE";
+}
+
+export interface ParsedLedgerResult {
+  format: LedgerSourceFormat;
+  lines: ApLedgerLine[];
+  openingBalanceCents: number;
+  warnings: string[];
+}
+
+export function parseLedgerCsv(
+  csvText: string,
+  forceFormat?: LedgerSourceFormat,
+  defaultCurrency = "USD"
+): ParsedLedgerResult {
+  const warnings: string[] = [];
+  const rows = parseDelimitedTable(csvText);
+  if (rows.length < 2) {
+    return {
+      format: forceFormat ?? "GENERIC_CSV",
+      lines: [],
+      openingBalanceCents: 0,
+      warnings: rows.length === 0 ? ["AP Ledger input is empty."] : ["AP Ledger contains headers only."],
+    };
+  }
+
+  const headerIdx = findHeaderRowIndex(rows);
+  const headers = rows[headerIdx];
+  const dataRows = rows.slice(headerIdx + 1);
+  const format = forceFormat ?? detectLedgerFormat(headers, dataRows.slice(0, 12));
+  const normHeaders = headers.map(cleanHeaderKey);
+
+  const dateCol = findCol(normHeaders, [
+    "invoicedate",
+    "bill date",
+    "transaction date",
+    "date",
+    "vch date",
+  ]);
+  const refCol = findCol(normHeaders, [
+    "invoicenumber",
+    "bill number",
+    "supplier inv no",
+    "num",
+    "transaction#",
+    "vch no",
+    "reference#",
+    "reference",
+    "ref",
+    "doc",
+    "invoice",
+  ]);
+  const altRefCol = findCol(normHeaders, ["reference", "memo description", "particulars", "notes"]);
+  const typeCol = findCol(normHeaders, [
+    "transaction type",
+    "vch type",
+    "voucher type",
+    "entity type",
+    "type",
+    "bill status",
+  ]);
+  const vendorCol = findCol(normHeaders, [
+    "contactname",
+    "contact",
+    "vendor name",
+    "vendor",
+    "particulars",
+    "supplier",
+    "name",
+  ]);
+  const currencyCol = findCol(normHeaders, ["currency code", "currency", "curr"]);
+  const descCol = findCol(normHeaders, [
+    "memo description",
+    "description",
+    "particulars",
+    "memo",
+    "notes",
+    "narration",
+  ]);
+  const amountCol = findCol(normHeaders, [
+    "total",
+    "bcy total",
+    "invoicetotal",
+    "amount",
+    "open balance",
+    "amountdue",
+    "balance",
+    "gross",
+  ]);
+  const debitCol = findCol(normHeaders, ["debit", "dr"]);
+  const creditCol = findCol(normHeaders, ["credit", "cr"]);
+
+  const preferDayFirst = format === "TALLY";
+  const lines: ApLedgerLine[] = [];
+  let openingBalanceCents = 0;
+
+  for (let i = 0; i < dataRows.length; i++) {
+    const row = dataRows[i];
+    if (row.every((c) => c.trim() === "")) continue;
+
+    const summaryKind = isSummaryOrTotalRow(row);
+    if (summaryKind === "TOTAL" || summaryKind === "CLOSING") {
+      continue;
+    }
+    if (summaryKind === "OPENING") {
+      const cellWithNum = [...row].reverse().find((c) => /\d/.test(c));
+      if (cellWithNum) {
+        try {
+          openingBalanceCents = parseMoneyToCents(cellWithNum);
+        } catch {
+          // ignore malformed opening balance cell
+        }
+      }
+      continue;
+    }
+
+    const rawDate = dateCol !== -1 ? row[dateCol] ?? "" : row[0] ?? "";
+    let rawRef = refCol !== -1 ? row[refCol] ?? "" : "";
+    if (!rawRef && altRefCol !== -1 && altRefCol !== vendorCol) {
+      rawRef = row[altRefCol] ?? "";
+    }
+    const rawType = typeCol !== -1 ? row[typeCol] ?? "" : "";
+    const currency =
+      (currencyCol !== -1 && row[currencyCol]?.trim()
+        ? row[currencyCol].trim().toUpperCase()
+        : defaultCurrency.toUpperCase());
+    const vendorName = vendorCol !== -1 ? row[vendorCol]?.trim() : undefined;
+    const description = descCol !== -1 ? row[descCol]?.trim() : undefined;
+
+    let amountCents = 0;
+    let signedHint = 1;
+
+    try {
+      if (format === "TALLY" && (debitCol !== -1 || creditCol !== -1)) {
+        const dr = debitCol !== -1 ? Math.abs(parseMoneyToCents(row[debitCol])) : 0;
+        const cr = creditCol !== -1 ? Math.abs(parseMoneyToCents(row[creditCol])) : 0;
+        if (cr > 0) {
+          // In Tally Sundry Creditor ledger, Credit = Purchase/Invoice increasing payable
+          amountCents = cr;
+          signedHint = 1;
+        } else if (dr > 0) {
+          // Debit = Payment or Debit Note reducing payable
+          amountCents = dr;
+          signedHint = -1;
+        }
+      } else if (amountCol !== -1 && (row[amountCol] ?? "").trim() !== "") {
+        const parsed = parseMoneyWithDrCr(row[amountCol]);
+        amountCents = Math.abs(parsed.cents);
+        if (format === "TALLY" && parsed.drCr) {
+          signedHint = parsed.drCr === "CR" ? 1 : -1;
+        } else {
+          signedHint = parsed.cents < 0 ? -1 : 1;
+        }
+      } else if (debitCol !== -1 || creditCol !== -1) {
+        const dr = debitCol !== -1 ? Math.abs(parseMoneyToCents(row[debitCol])) : 0;
+        const cr = creditCol !== -1 ? Math.abs(parseMoneyToCents(row[creditCol])) : 0;
+        // In generic AP liability ledger: Credit increases AP (+1), Debit decreases AP (-1)
+        if (cr > 0 && dr === 0) {
+          amountCents = cr;
+          signedHint = 1;
+        } else if (dr > 0 && cr === 0) {
+          amountCents = dr;
+          signedHint = -1;
+        } else {
+          const net = cr - dr;
+          amountCents = Math.abs(net);
+          signedHint = net >= 0 ? 1 : -1;
+        }
+      } else {
+        warnings.push(`Skipped ledger row ${i + 1}: no recognizable amount column.`);
+        continue;
+      }
+    } catch (err) {
+      warnings.push(
+        `Skipped ledger row ${i + 1}: ${err instanceof Error ? err.message : "invalid amount"}`
+      );
+      continue;
+    }
+
+    if (amountCents === 0) continue;
+
+    const lineType = classifyTypeFromLabel(rawType, rawRef, signedHint, format);
+    const payableDeltaCents = lineType === "INVOICE" ? amountCents : -amountCents;
+    const cleanRef = rawRef.trim() || `ROW-${i + 1}`;
+
+    lines.push({
+      id: `led-${i + 1}`,
+      date: normalizeDate(rawDate, preferDayFirst),
+      reference: cleanRef,
+      normalizedRef: normalizeInvoiceRef(cleanRef),
+      type: lineType,
+      amountCents,
+      payableDeltaCents,
+      currency,
+      description,
+      vendorName,
+      sourceFormat: format,
+    });
+  }
+
+  return { format, lines, openingBalanceCents, warnings };
+}
+
+export interface ParsedStatementResult {
+  lines: SupplierStatementLine[];
+  openingBalanceCents: number;
+  extractedClosingBalanceCents?: number;
+  warnings: string[];
+}
+
+export function parseStatementCsv(
+  csvText: string,
+  defaultCurrency = "USD"
+): ParsedStatementResult {
+  const warnings: string[] = [];
+  const rows = parseDelimitedTable(csvText);
+  if (rows.length < 2) {
+    return {
+      lines: [],
+      openingBalanceCents: 0,
+      warnings:
+        rows.length === 0
+          ? ["Supplier Statement input is empty."]
+          : ["Supplier Statement contains headers only."],
+    };
+  }
+
+  const headerIdx = findHeaderRowIndex(rows);
+  const headers = rows[headerIdx];
+  const dataRows = rows.slice(headerIdx + 1);
+  const normHeaders = headers.map(cleanHeaderKey);
+
+  const dateCol = findCol(normHeaders, ["invoice date", "doc date", "transaction date", "date"]);
+  const refCol = findCol(normHeaders, [
+    "invoice number",
+    "invoice #",
+    "invoice no",
+    "doc ref",
+    "document",
+    "ref",
+    "reference",
+    "invoice",
+    "num",
+  ]);
+  const typeCol = findCol(normHeaders, ["type", "doc type", "transaction type", "kind"]);
+  const debitCol = findCol(normHeaders, ["debit", "charges", "billed", "dr"]);
+  const creditCol = findCol(normHeaders, ["credit", "payments", "credits", "cr"]);
+  const amountCol = findCol(normHeaders, ["amount", "total", "net", "value"]);
+  const balanceCol = findCol(normHeaders, ["running balance", "balance"]);
+  const currencyCol = findCol(normHeaders, ["currency", "curr"]);
+  const descCol = findCol(normHeaders, ["description", "details", "memo", "notes", "particulars"]);
+  const fxCol = findCol(normHeaders, ["fx rate", "exchange rate", "fx"]);
+
+  const lines: SupplierStatementLine[] = [];
+  let openingBalanceCents = 0;
+  let extractedClosingBalanceCents: number | undefined;
+
+  for (let i = 0; i < dataRows.length; i++) {
+    const row = dataRows[i];
+    if (row.every((c) => c.trim() === "")) continue;
+
+    const summaryKind = isSummaryOrTotalRow(row);
+    if (summaryKind === "OPENING") {
+      const targetCell =
+        (balanceCol !== -1 ? row[balanceCol] : undefined) ||
+        (amountCol !== -1 ? row[amountCol] : undefined) ||
+        [...row].reverse().find((c) => /\d/.test(c));
+      if (targetCell) {
+        try {
+          openingBalanceCents = parseMoneyToCents(targetCell);
+        } catch {
+          // ignore
+        }
+      }
+      continue;
+    }
+    if (summaryKind === "CLOSING" || summaryKind === "TOTAL") {
+      if (summaryKind === "CLOSING") {
+        const targetCell =
+          (balanceCol !== -1 ? row[balanceCol] : undefined) ||
+          (amountCol !== -1 ? row[amountCol] : undefined) ||
+          [...row].reverse().find((c) => /\d/.test(c));
+        if (targetCell) {
+          try {
+            extractedClosingBalanceCents = parseMoneyToCents(targetCell);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      continue;
+    }
+
+    const rawDate = dateCol !== -1 ? row[dateCol] ?? "" : row[0] ?? "";
+    const rawRef = refCol !== -1 ? row[refCol] ?? "" : row[1] ?? "";
+    const rawType = typeCol !== -1 ? row[typeCol] ?? "" : "";
+    const currency =
+      currencyCol !== -1 && row[currencyCol]?.trim()
+        ? row[currencyCol].trim().toUpperCase()
+        : defaultCurrency.toUpperCase();
+    const description = descCol !== -1 ? row[descCol]?.trim() : undefined;
+    const fxRate = fxCol !== -1 ? row[fxCol]?.trim() : undefined;
+
+    let amountCents = 0;
+    let debitCents: number | undefined;
+    let creditCents: number | undefined;
+    let signedHint = 1;
+
+    try {
+      // Note: On a Supplier Statement (vendor's AR perspective), Debit = Invoice billed (+payable),
+      // Credit = Payment or Credit Note reducing what customer owes (-payable).
+      const hasDebitCredit =
+        (debitCol !== -1 && (row[debitCol] ?? "").trim() !== "") ||
+        (creditCol !== -1 && (row[creditCol] ?? "").trim() !== "");
+
+      if (hasDebitCredit) {
+        const dr = debitCol !== -1 ? Math.abs(parseMoneyToCents(row[debitCol])) : 0;
+        const cr = creditCol !== -1 ? Math.abs(parseMoneyToCents(row[creditCol])) : 0;
+        debitCents = dr > 0 ? dr : undefined;
+        creditCents = cr > 0 ? cr : undefined;
+        if (dr > 0 && cr === 0) {
+          amountCents = dr;
+          signedHint = 1;
+        } else if (cr > 0 && dr === 0) {
+          amountCents = cr;
+          signedHint = -1;
+        } else {
+          const net = dr - cr;
+          amountCents = Math.abs(net);
+          signedHint = net >= 0 ? 1 : -1;
+        }
+      } else if (amountCol !== -1 && (row[amountCol] ?? "").trim() !== "") {
+        const parsed = parseMoneyToCents(row[amountCol]);
+        amountCents = Math.abs(parsed);
+        signedHint = parsed < 0 ? -1 : 1;
+      } else {
+        warnings.push(`Skipped statement row ${i + 1}: no recognizable amount/debit/credit cell.`);
+        continue;
+      }
+    } catch (err) {
+      warnings.push(
+        `Skipped statement row ${i + 1}: ${err instanceof Error ? err.message : "invalid amount"}`
+      );
+      continue;
+    }
+
+    if (amountCents === 0) continue;
+
+    let lineType = classifyTypeFromLabel(rawType, rawRef, signedHint, "STATEMENT");
+    // If credit column was populated without explicit type, distinguish CN vs PMT
+    if (signedHint < 0 && lineType === "INVOICE") {
+      lineType = /^(?:CN|CRN|CREDIT)/i.test(rawRef.trim()) || /credit/i.test(description ?? "")
+        ? "CREDIT_NOTE"
+        : "PAYMENT";
+    }
+
+    const payableDeltaCents = lineType === "INVOICE" ? amountCents : -amountCents;
+    const cleanRef = rawRef.trim() || `STMT-${i + 1}`;
+
+    lines.push({
+      id: `stmt-${i + 1}`,
+      date: normalizeDate(rawDate),
+      reference: cleanRef,
+      normalizedRef: normalizeInvoiceRef(cleanRef),
+      type: lineType,
+      amountCents,
+      payableDeltaCents,
+      debitCents,
+      creditCents,
+      currency,
+      description,
+      fxRate,
+    });
+  }
+
+  return {
+    lines,
+    openingBalanceCents,
+    extractedClosingBalanceCents,
+    warnings,
+  };
+}

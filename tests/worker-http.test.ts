@@ -1,0 +1,776 @@
+import { describe, expect, it } from "vitest";
+import {
+  generateCopilotResponse,
+  parseVendorRuleIntent,
+  type LearnedRulePatch,
+} from "../src/ai/copilot";
+import {
+  buildDisputePacketFromResult,
+  WorkspaceStore,
+  type DisputePacket,
+  type StoredReconSession,
+  type SupplierResponseNote,
+} from "../src/do/workspaceStore";
+import type {
+  ChatSteerRpcRequest,
+  ReconcileRpcRequest,
+} from "../src/do/ReconWorkspaceDO";
+import {
+  DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT,
+  DEMO_STATEMENT_CSV,
+  DEMO_XERO_LEDGER_CSV,
+} from "../src/engine/demo";
+import { reconcileStatementVsLedger } from "../src/engine/reconcile";
+import worker from "../src/index";
+import { computeHmacSha256 } from "../src/webhooks/verify";
+import { createNodeSqliteStorage } from "./helpers/sqliteMock";
+
+/**
+ * In-process SQLite-backed DurableObjectNamespace harness matching ReconWorkspaceDO RPC methods
+ * so every HTTP route in src/index.ts is integration-tested end-to-end against real SQLite!
+ */
+function createMockWorkerEnv(overrides?: Record<string, string>) {
+  const stores = new Map<string, WorkspaceStore>();
+
+  function getStore(name: string): WorkspaceStore {
+    let st = stores.get(name);
+    if (!st) {
+      st = new WorkspaceStore(createNodeSqliteStorage(), 75_000);
+      st.initSchema();
+      stores.set(name, st);
+    }
+    return st;
+  }
+
+  const aiMock = {
+    async run() {
+      return {
+        response: "Verified via deterministic engine: missing INV-00914 and INV-00918 explain $795.00.",
+        usage: { total_tokens: 180 },
+      };
+    },
+  };
+
+  const doNamespace = {
+    getByName(name: string) {
+      const store = getStore(name);
+      return {
+        async getStatus(workspaceId: string) {
+          return {
+            entitlement: store.getEntitlement(workspaceId),
+            vendorRules: store.listVendorRules(),
+          };
+        },
+        async checkAiBudget(workspaceId: string, est = 1200) {
+          return {
+            allowed: store.canConsumeAiTokens(workspaceId, est),
+            entitlement: store.getEntitlement(workspaceId),
+          };
+        },
+        async recordAiUsage(workspaceId: string, tokens: number) {
+          return store.recordAiTokensUsed(workspaceId, tokens);
+        },
+        async runReconciliation(req: ReconcileRpcRequest) {
+          const usage = store.checkAndRecordStatementUsage({
+            workspaceId: req.workspaceId,
+            statementFingerprint: req.statementFingerprint,
+            isDemo: Boolean(req.isDemo),
+          });
+          if (!usage.allowed) {
+            return {
+              ok: false as const,
+              code: "PAYWALL_UPGRADE_REQUIRED" as const,
+              message: "Upgrade to ClearRecon Pro ($49/mo) for unlimited statements.",
+              entitlement: usage.entitlement,
+            };
+          }
+          const rule = store.findVendorRule(req.vendorName);
+          const result = reconcileStatementVsLedger({
+            vendorName: req.vendorName,
+            currency: req.currency,
+            statementCutoffDate: req.statementCutoffDate,
+            statementOpeningCents: req.statementOpeningCents,
+            ledgerOpeningCents: req.ledgerOpeningCents,
+            detectedLedgerFormat: req.detectedLedgerFormat,
+            statementLines: req.statementLines,
+            ledgerLines: req.ledgerLines,
+            vendorRule: rule,
+            warnings: req.warnings,
+          });
+          const sessionId = req.sessionId || "sess_test_1";
+          const now = new Date().toISOString();
+          const sess: StoredReconSession = {
+            id: sessionId,
+            vendorName: result.vendorName,
+            currency: result.currency,
+            statementCutoffDate: result.statementCutoffDate,
+            detectedLedgerFormat: result.detectedLedgerFormat,
+            statementOpeningCents: result.balanceProof.statementOpeningCents,
+            ledgerOpeningCents: result.balanceProof.ledgerOpeningCents,
+            statementLines: req.statementLines,
+            ledgerLines: req.ledgerLines,
+            result,
+            isDemo: Boolean(req.isDemo),
+            createdAt: now,
+            updatedAt: now,
+          };
+          store.saveSession(sess);
+          return {
+            ok: true as const,
+            sessionId,
+            result,
+            entitlement: usage.entitlement,
+            vendorRules: store.listVendorRules(),
+          };
+        },
+        async getSession(sessionId: string) {
+          return store.getSession(sessionId);
+        },
+        async upsertRuleAndRerun(workspaceId: string, patch: LearnedRulePatch, sessionId?: string) {
+          const rule = store.upsertVendorRule(patch);
+          const sess = sessionId ? store.getSession(sessionId) : null;
+          let updatedResult;
+          if (sess) {
+            updatedResult = reconcileStatementVsLedger({
+              vendorName: sess.vendorName,
+              currency: sess.currency,
+              statementCutoffDate: sess.statementCutoffDate,
+              statementLines: sess.statementLines,
+              ledgerLines: sess.ledgerLines,
+              vendorRule: rule,
+            });
+            store.saveSession({ ...sess, result: updatedResult });
+          }
+          return {
+            rule,
+            updatedResult,
+            vendorRules: store.listVendorRules(),
+            entitlement: store.getEntitlement(workspaceId),
+          };
+        },
+        async deleteRule(workspaceId: string, ruleId: string) {
+          store.deleteVendorRule(ruleId);
+          return {
+            vendorRules: store.listVendorRules(),
+            entitlement: store.getEntitlement(workspaceId),
+          };
+        },
+        async chatAndSteer(req: ChatSteerRpcRequest) {
+          const sess = store.getSession(req.sessionId);
+          if (!sess) {
+            return {
+              ok: false,
+              error: "Session not found",
+              reply: "",
+              entitlement: store.getEntitlement(req.workspaceId),
+              vendorRules: store.listVendorRules(),
+              tokensUsed: 0,
+              usedWorkersAi: false,
+            };
+          }
+          const patch = parseVendorRuleIntent(req.message, sess.vendorName);
+          let learnedRule;
+          let activeResult = sess.result;
+          if (patch) {
+            learnedRule = store.upsertVendorRule(patch);
+            activeResult = reconcileStatementVsLedger({
+              vendorName: sess.vendorName,
+              currency: sess.currency,
+              statementCutoffDate: sess.statementCutoffDate,
+              statementLines: sess.statementLines,
+              ledgerLines: sess.ledgerLines,
+              vendorRule: learnedRule,
+            });
+            store.saveSession({ ...sess, result: activeResult });
+          }
+          const copilot = await generateCopilotResponse({
+            message: req.message,
+            result: activeResult,
+            appliedPatch: patch ?? undefined,
+            persistedRule: learnedRule,
+            ai: aiMock,
+            allowAi: true,
+          });
+          return {
+            ok: true,
+            reply: copilot.reply,
+            learnedRule,
+            updatedResult: activeResult,
+            entitlement: store.getEntitlement(req.workspaceId),
+            vendorRules: store.listVendorRules(),
+            tokensUsed: copilot.tokensUsed,
+            usedWorkersAi: copilot.usedWorkersAi,
+          };
+        },
+        async saveDisputePacket(packet: DisputePacket) {
+          return store.saveDisputePacket(packet);
+        },
+        async createDisputeFromSession(opts: {
+          shareToken: string;
+          workspaceId: string;
+          sessionId?: string;
+          companyName: string;
+          contactEmail?: string;
+          directResult?: StoredReconSession["result"];
+        }) {
+          const res = opts.directResult || (opts.sessionId ? store.getSession(opts.sessionId)?.result : undefined);
+          if (!res) return null;
+          const pkt = buildDisputePacketFromResult({
+            shareToken: opts.shareToken,
+            workspaceId: opts.workspaceId,
+            sessionId: opts.sessionId,
+            companyName: opts.companyName,
+            contactEmail: opts.contactEmail,
+            result: res,
+          });
+          return store.saveDisputePacket(pkt);
+        },
+        async getDisputePacket(shareToken: string) {
+          return store.getDisputePacket(shareToken);
+        },
+        async addSupplierResponse(
+          shareToken: string,
+          input: {
+            authorName: string;
+            statusTag: SupplierResponseNote["statusTag"];
+            message: string;
+          }
+        ) {
+          return store.addSupplierResponse(shareToken, input);
+        },
+        async applyBillingWebhook(opts: {
+          eventId: string;
+          provider: "polar" | "dodo";
+          eventType: string;
+          workspaceId: string;
+          customerId?: string;
+        }) {
+          return store.applyBillingWebhook(opts);
+        },
+      };
+    },
+  };
+
+  const envObj = {
+    AI: aiMock,
+    APP_NAME: "ClearRecon",
+    PUBLIC_BASE_URL: "https://clearrecon.nitin-sngwn.workers.dev",
+    PRO_PRICE_MONTHLY_USD: "49",
+    DEFAULT_MONTHLY_AI_TOKEN_CAP: "75000",
+    RECON_WORKSPACE: doNamespace,
+    ...(overrides ?? {}),
+  } as unknown as Env;
+
+  const ctx = {
+    waitUntil(p: Promise<unknown>) {
+      void p;
+    },
+    passThroughOnException() {},
+  } as unknown as ExecutionContext;
+
+  return { env: envObj, ctx };
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow", () => {
+  it("renders /, /sheets-addon, /privacy, /terms, /support, and /api/health with 200 OK", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+    for (const path of ["/", "/sheets-addon", "/privacy", "/terms", "/support"]) {
+      const res = await worker.fetch(new Request(`https://clearrecon.test${path}`), env, ctx);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("ClearRecon");
+    }
+
+    const health = await worker.fetch(new Request("https://clearrecon.test/api/health"), env, ctx);
+    expect(health.status).toBe(200);
+    const hJson = (await health.json()) as { ok: boolean };
+    expect(hJson.ok).toBe(true);
+  });
+
+  it("extracts unstructured statement lines via POST /api/v1/extract-statement", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+    const res = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/extract-statement", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_ext_1" },
+        body: JSON.stringify({ rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT }),
+      }),
+      env,
+      ctx
+    );
+
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      ok: boolean;
+      extracted: { lines: unknown[]; balanceEquationVerified: boolean };
+    };
+    expect(data.ok).toBe(true);
+    expect(data.extracted.lines).toHaveLength(11);
+    expect(data.extracted.balanceEquationVerified).toBe(true);
+  });
+
+  it("runs POST /api/v1/reconcile, steers vendor rules via POST /api/v1/chat, and exports Xero CSV", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+
+    const recResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_flow_1" },
+        body: JSON.stringify({
+          vendorName: "DHL Express Global",
+          currency: "USD",
+          statementCutoffDate: "2026-11-30",
+          statementCsv: DEMO_STATEMENT_CSV,
+          ledgerCsv: DEMO_XERO_LEDGER_CSV,
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(recResp.status).toBe(200);
+    const recData = (await recResp.json()) as {
+      ok: boolean;
+      sessionId: string;
+      result: { balanceProof: { isPennyExact: boolean; targetGapCents: number } };
+    };
+    expect(recData.ok).toBe(true);
+    expect(recData.result.balanceProof.isPennyExact).toBe(true);
+    expect(recData.result.balanceProof.targetGapCents).toBe(258250);
+
+    // Steer rule via /api/v1/chat
+    const chatResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_flow_1" },
+        body: JSON.stringify({
+          sessionId: recData.sessionId,
+          message:
+            "For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges and ignore payments dated within 3 days of statement cutoff",
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(chatResp.status).toBe(200);
+    const chatData = (await chatResp.json()) as {
+      ok: boolean;
+      updatedResult: { summary: { autoWrittenOffCount: number; cutoffExplainedPaymentsCount: number } };
+    };
+    expect(chatData.ok).toBe(true);
+    expect(chatData.updatedResult.summary.autoWrittenOffCount).toBe(1);
+    expect(chatData.updatedResult.summary.cutoffExplainedPaymentsCount).toBe(1);
+
+    // Export CSV
+    const csvResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/export-csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_flow_1" },
+        body: JSON.stringify({ sessionId: recData.sessionId, target: "XERO" }),
+      }),
+      env,
+      ctx
+    );
+    expect(csvResp.status).toBe(200);
+    const csvText = await csvResp.text();
+    expect(csvText).toContain("*ContactName,*InvoiceNumber");
+    expect(csvText).toContain("INV-00914");
+  });
+
+  it("creates Shareable Dispute Packet, renders viral HTML page, and logs 1-click supplier response", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+
+    const createResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/disputes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_disp_1" },
+        body: JSON.stringify({
+          vendorName: "DHL Express Global",
+          companyName: "Acme Manufacturing Ltd",
+          statementCsv: DEMO_STATEMENT_CSV,
+          ledgerCsv: DEMO_XERO_LEDGER_CSV,
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(createResp.status).toBe(200);
+    const created = (await createResp.json()) as {
+      ok: boolean;
+      shareToken: string;
+      shareUrl: string;
+    };
+    expect(created.ok).toBe(true);
+    expect(created.shareToken).toMatch(/^cr_/);
+
+    // View public HTML packet
+    const htmlView = await worker.fetch(
+      new Request(`https://clearrecon.test/dispute/${created.shareToken}`),
+      env,
+      ctx
+    );
+    expect(htmlView.status).toBe(200);
+    const packetHtml = await htmlView.text();
+    expect(packetHtml).toContain("Prepared &amp; penny-verified with ClearRecon");
+    expect(packetHtml).toContain("INV-00914");
+
+    // Supplier posts 1-click response
+    const respondResp = await worker.fetch(
+      new Request(`https://clearrecon.test/api/v1/disputes/${created.shareToken}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          authorName: "DHL Collections",
+          statusTag: "PDF_SENT",
+          message: "Sent PDF copies for INV-00914 and INV-00918.",
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(respondResp.status).toBe(200);
+    const respondData = (await respondResp.json()) as {
+      ok: boolean;
+      packet: { supplierResponses: { statusTag: string }[] };
+    };
+    expect(respondData.packet.supplierResponses).toHaveLength(1);
+    expect(respondData.packet.supplierResponses[0].statusTag).toBe("PDF_SENT");
+  });
+
+  it("enforces 402 paywall on 2nd custom statement and unlocks PRO via HMAC-signed Polar.sh webhook", async () => {
+    const testPolarSecret = "polar_test_wh_secret_99123";
+    const { env, ctx } = createMockWorkerEnv({ POLAR_WEBHOOK_SECRET: testPolarSecret });
+
+    // 1st custom statement -> 200 OK
+    const stmt1 = `Date,Ref,Type,Debit\n2026-11-01,INV-A1,INVOICE,100.00`;
+    const led1 = `Date,Ref,Type,Amount\n2026-11-01,INV-A1,INVOICE,100.00`;
+    const r1 = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_billing_1" },
+        body: JSON.stringify({ vendorName: "Vendor A", statementCsv: stmt1, ledgerCsv: led1 }),
+      }),
+      env,
+      ctx
+    );
+    expect(r1.status).toBe(200);
+
+    // 2nd distinct custom statement -> 402 Payment Required
+    const stmt2 = `Date,Ref,Type,Debit\n2026-11-02,INV-B2,INVOICE,250.00`;
+    const led2 = `Date,Ref,Type,Amount\n2026-11-02,INV-B2,INVOICE,250.00`;
+    const r2 = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_billing_1" },
+        body: JSON.stringify({ vendorName: "Vendor B", statementCsv: stmt2, ledgerCsv: led2 }),
+      }),
+      env,
+      ctx
+    );
+    expect(r2.status).toBe(402);
+
+    // Forged Polar webhook signature -> 401 Unauthorized
+    const webhookBody = JSON.stringify({
+      type: "subscription.active",
+      data: {
+        customer_id: "cust_polar_123",
+        metadata: { workspace_id: "ws_billing_1" },
+      },
+    });
+    const forgedResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/polar", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "webhook-id": "msg_polar_001",
+          "webhook-timestamp": String(Math.floor(Date.now() / 1000)),
+          "webhook-signature": "v1,forgedsignaturebase64==",
+        },
+        body: webhookBody,
+      }),
+      env,
+      ctx
+    );
+    expect(forgedResp.status).toBe(401);
+
+    // Valid Standard Webhooks HMAC-SHA256 Polar signature -> 200 OK & PRO upgrade
+    const ts = String(Math.floor(Date.now() / 1000));
+    const msgId = "msg_polar_valid_001";
+    const sigBytes = await computeHmacSha256(
+      new TextEncoder().encode(testPolarSecret),
+      `${msgId}.${ts}.${webhookBody}`
+    );
+    const validSig = `v1,${bytesToBase64(sigBytes)}`;
+
+    const validResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/polar", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "webhook-id": msgId,
+          "webhook-timestamp": ts,
+          "webhook-signature": validSig,
+        },
+        body: webhookBody,
+      }),
+      env,
+      ctx
+    );
+    expect(validResp.status).toBe(200);
+    const whData = (await validResp.json()) as {
+      ok: boolean;
+      entitlement: { plan: string };
+    };
+    expect(whData.entitlement.plan).toBe("PRO");
+
+    // Now 2nd distinct custom statement succeeds 200 OK on PRO!
+    const r3 = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_billing_1" },
+        body: JSON.stringify({ vendorName: "Vendor B", statementCsv: stmt2, ledgerCsv: led2 }),
+      }),
+      env,
+      ctx
+    );
+    expect(r3.status).toBe(200);
+  });
+
+  it("verifies Dodo Payments HMAC-SHA256 webhook activation and cancellation lifecycle", async () => {
+    const testDodoSecret = "dodo_test_wh_secret_55443";
+    const { env, ctx } = createMockWorkerEnv({ DODO_WEBHOOK_SECRET: testDodoSecret });
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const activateBody = JSON.stringify({
+      type: "subscription.active",
+      data: {
+        customer_id: "dodo_cust_77",
+        metadata: { workspace_id: "ws_dodo_1" },
+      },
+    });
+    const activateSig = bytesToBase64(
+      await computeHmacSha256(
+        new TextEncoder().encode(testDodoSecret),
+        `msg_dodo_1.${ts}.${activateBody}`
+      )
+    );
+
+    const actResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/dodo", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "webhook-id": "msg_dodo_1",
+          "webhook-timestamp": ts,
+          "webhook-signature": `v1,${activateSig}`,
+        },
+        body: activateBody,
+      }),
+      env,
+      ctx
+    );
+    expect(actResp.status).toBe(200);
+    const actData = (await actResp.json()) as { entitlement: { plan: string } };
+    expect(actData.entitlement.plan).toBe("PRO");
+
+    // Cancellation downgrades back to FREE
+    const cancelBody = JSON.stringify({
+      type: "subscription.cancelled",
+      data: { metadata: { workspace_id: "ws_dodo_1" } },
+    });
+    const cancelSig = bytesToBase64(
+      await computeHmacSha256(
+        new TextEncoder().encode(testDodoSecret),
+        `msg_dodo_2.${ts}.${cancelBody}`
+      )
+    );
+    const cancelResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/dodo", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "webhook-id": "msg_dodo_2",
+          "webhook-timestamp": ts,
+          "webhook-signature": `v1,${cancelSig}`,
+        },
+        body: cancelBody,
+      }),
+      env,
+      ctx
+    );
+    expect(cancelResp.status).toBe(200);
+    const cancelData = (await cancelResp.json()) as { entitlement: { plan: string } };
+    expect(cancelData.entitlement.plan).toBe("FREE");
+  });
+
+  it("supports typed JSON statementLines/ledgerLines on POST /api/v1/reconcile", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+    const resp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_json_lines" },
+        body: JSON.stringify({
+          vendorName: "JSON API Supplier",
+          currency: "GBP",
+          statementLines: [
+            { date: "2026-11-02", reference: "INV-0077", type: "INVOICE", amount: "499.99" },
+            { date: "2026-11-05", reference: "INV-0078", type: "INVOICE", amount: "120.01" },
+          ],
+          ledgerLines: [
+            { date: "2026-11-02", reference: "77", type: "INVOICE", amount: "499.99" },
+          ],
+        }),
+      }),
+      env,
+      ctx
+    );
+
+    expect(resp.status).toBe(200);
+    const data = (await resp.json()) as {
+      ok: boolean;
+      result: { currency: string; balanceProof: { missingInvoicesCents: number; isPennyExact: boolean } };
+    };
+    expect(data.ok).toBe(true);
+    expect(data.result.currency).toBe("GBP");
+    expect(data.result.balanceProof.missingInvoicesCents).toBe(12001);
+    expect(data.result.balanceProof.isPennyExact).toBe(true);
+  });
+
+  it("manages vendor rules CRUD via POST /api/v1/rules, GET /api/v1/workspace, and DELETE /api/v1/rules/:id", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+    const createRule = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_rules_crud" },
+        body: JSON.stringify({
+          vendorName: "FedEx Freight",
+          maxWriteOffCents: 2000,
+          writeOffAccount: "Bank Fees",
+          cutoffIgnoreDays: 4,
+        }),
+      }),
+      env,
+      ctx
+    );
+    expect(createRule.status).toBe(200);
+    const createdJson = (await createRule.json()) as { rule: { id: string } };
+    expect(createdJson.rule.id).toMatch(/^rule_/);
+
+    const statusResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/workspace", {
+        headers: { "X-Workspace-Id": "ws_rules_crud" },
+      }),
+      env,
+      ctx
+    );
+    const statusJson = (await statusResp.json()) as { vendorRules: unknown[] };
+    expect(statusJson.vendorRules).toHaveLength(1);
+
+    const delResp = await worker.fetch(
+      new Request(`https://clearrecon.test/api/v1/rules/${createdJson.rule.id}`, {
+        method: "DELETE",
+        headers: { "X-Workspace-Id": "ws_rules_crud" },
+      }),
+      env,
+      ctx
+    );
+    expect(delResp.status).toBe(200);
+    const delJson = (await delResp.json()) as { vendorRules: unknown[] };
+    expect(delJson.vendorRules).toHaveLength(0);
+  });
+
+  it("supports GET /dispute/:token?format=json and returns 404 for unknown dispute token", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+    const missing = await worker.fetch(
+      new Request("https://clearrecon.test/dispute/cr_nonexistenttoken99"),
+      env,
+      ctx
+    );
+    expect(missing.status).toBe(404);
+
+    const createResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/disputes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_disp_json" },
+        body: JSON.stringify({
+          vendorName: "DHL Express",
+          statementCsv: DEMO_STATEMENT_CSV,
+          ledgerCsv: DEMO_XERO_LEDGER_CSV,
+        }),
+      }),
+      env,
+      ctx
+    );
+    const { shareToken } = (await createResp.json()) as { shareToken: string };
+
+    const jsonPacketResp = await worker.fetch(
+      new Request(`https://clearrecon.test/dispute/${shareToken}?format=json`),
+      env,
+      ctx
+    );
+    expect(jsonPacketResp.status).toBe(200);
+    const jsonPacket = (await jsonPacketResp.json()) as {
+      ok: boolean;
+      packet: { vendorName: string };
+    };
+    expect(jsonPacket.ok).toBe(true);
+    expect(jsonPacket.packet.vendorName).toBe("DHL Express");
+  });
+
+  it("fails closed with 503 when webhook secret is unconfigured and rejects stale replay timestamps (>300s)", async () => {
+    const { env: unconfiguredEnv, ctx } = createMockWorkerEnv();
+    const noSecretResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/polar", {
+        method: "POST",
+        body: "{}",
+      }),
+      unconfiguredEnv,
+      ctx
+    );
+    expect(noSecretResp.status).toBe(503);
+
+    const secret = "replay_test_secret";
+    const { env: configuredEnv } = createMockWorkerEnv({ POLAR_WEBHOOK_SECRET: secret });
+    const staleTs = String(Math.floor(Date.now() / 1000) - 900); // 15 minutes old
+    const body = JSON.stringify({
+      type: "subscription.active",
+      data: { metadata: { workspace_id: "ws_replay" } },
+    });
+    const staleSig = bytesToBase64(
+      await computeHmacSha256(
+        new TextEncoder().encode(secret),
+        `msg_stale.${staleTs}.${body}`
+      )
+    );
+    const staleResp = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/polar", {
+        method: "POST",
+        headers: {
+          "webhook-id": "msg_stale",
+          "webhook-timestamp": staleTs,
+          "webhook-signature": `v1,${staleSig}`,
+        },
+        body,
+      }),
+      configuredEnv,
+      ctx
+    );
+    expect(staleResp.status).toBe(401);
+  });
+
+  it("handles CORS OPTIONS preflight cleanly for Google Sheets Add-on requests", async () => {
+    const { env, ctx } = createMockWorkerEnv();
+    const opt = await worker.fetch(
+      new Request("https://clearrecon.test/api/v1/reconcile", { method: "OPTIONS" }),
+      env,
+      ctx
+    );
+    expect(opt.status).toBe(204);
+    expect(opt.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+});

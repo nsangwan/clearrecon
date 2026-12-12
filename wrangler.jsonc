@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "clearrecon",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RECON_WORKSPACE",
+        "class_name": "ReconWorkspaceDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ReconWorkspaceDO"]
+    }
+  ],
+  "vars": {
+    "APP_NAME": "ClearRecon",
+    "PUBLIC_BASE_URL": "https://clearrecon.nitin-sngwn.workers.dev",
+    "PRO_PRICE_MONTHLY_USD": "49",
+    "DEFAULT_MONTHLY_AI_TOKEN_CAP": "75000"
+  }
+}

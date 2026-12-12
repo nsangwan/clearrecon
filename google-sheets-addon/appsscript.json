@@ -1,0 +1,37 @@
+{
+  "timeZone": "Etc/UTC",
+  "dependencies": {},
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets.currentonly",
+    "https://www.googleapis.com/auth/script.container.ui",
+    "https://www.googleapis.com/auth/script.external_request"
+  ],
+  "urlFetchWhitelist": [
+    "https://clearrecon.nitin-sngwn.workers.dev/"
+  ],
+  "addOns": {
+    "common": {
+      "name": "ClearRecon — AP & Supplier Statement Reconciliation",
+      "logoUrl": "https://clearrecon.nitin-sngwn.workers.dev/favicon.ico",
+      "useLocaleFromApp": true,
+      "homepageTrigger": {
+        "runFunction": "onHomepage",
+        "enabled": true
+      },
+      "universalActions": [
+        {
+          "label": "Open ClearRecon Web Workbench & Documentation",
+          "openLink": "https://clearrecon.nitin-sngwn.workers.dev/sheets-addon"
+        }
+      ]
+    },
+    "sheets": {
+      "homepageTrigger": {
+        "runFunction": "onHomepage",
+        "enabled": true
+      }
+    }
+  }
+}
