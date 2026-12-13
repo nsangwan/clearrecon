@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.nsangwan/clearrecon",
+  "title": "ClearRecon — 5-Pass Penny-Exact Supplier & AP Ledger Reconciler",
+  "description": "5-pass integer-cent vendor statement vs Tally, Xero, QuickBooks & CSV AP ledger reconciler.",
+  "version": "1.0.0",
+  "websiteUrl": "https://clearrecon.preps.in",
+  "repository": {
+    "url": "https://github.com/nsangwan/clearrecon",
+    "source": "github",
+    "id": "1494059303"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://clearrecon.preps.in/mcp"
+    }
+  ]
+}
