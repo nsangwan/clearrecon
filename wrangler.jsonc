@@ -4,6 +4,13 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "clearrecon.preps.in",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true,
     "logs": {
@@ -34,7 +41,7 @@
   ],
   "vars": {
     "APP_NAME": "ClearRecon",
-    "PUBLIC_BASE_URL": "https://clearrecon.nitin-sngwn.workers.dev",
+    "PUBLIC_BASE_URL": "https://clearrecon.preps.in",
     "PRO_PRICE_MONTHLY_USD": "49",
     "DEFAULT_MONTHLY_AI_TOKEN_CAP": "75000"
   }

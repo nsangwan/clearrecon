@@ -1,8 +1,11 @@
+import { CLEARRECON_CANONICAL_ORIGIN } from "../distribution";
 import {
   DEMO_CURRENCY,
   DEMO_CUTOFF_DATE,
+  DEMO_QBO_LEDGER_CSV,
   DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT,
   DEMO_STATEMENT_CSV,
+  DEMO_TALLY_LEDGER_CSV,
   DEMO_VENDOR_NAME,
   DEMO_XERO_LEDGER_CSV,
 } from "../engine/demo";
@@ -18,6 +21,8 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
     demoCutoffDate: DEMO_CUTOFF_DATE,
     demoStatementCsv: DEMO_STATEMENT_CSV,
     demoLedgerCsv: DEMO_XERO_LEDGER_CSV,
+    demoTallyLedgerCsv: DEMO_TALLY_LEDGER_CSV,
+    demoQboLedgerCsv: DEMO_QBO_LEDGER_CSV,
     demoRawStatementText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT,
     publicBaseUrl,
   });
@@ -29,6 +34,12 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ClearRecon — Deterministic Penny-Exact Supplier Statement &amp; AP Reconciliation Workbench</title>
   <meta name="description" content="Reconcile messy supplier PDF, email, and CSV statements against Xero, QuickBooks Online, Tally, Zoho Books, and Google Sheets ledgers with 100% deterministic integer-cent balance proof.">
+  <link rel="canonical" href="${CLEARRECON_CANONICAL_ORIGIN}/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ClearRecon">
+  <meta property="og:title" content="ClearRecon — 5-Pass Deterministic Supplier Statement &amp; AP Reconciliation">
+  <meta property="og:description" content="Reconcile supplier statements against TallyPrime, Xero, QuickBooks Online, and Google Sheets to $0.00 unexplained drift.">
+  <meta property="og:url" content="${CLEARRECON_CANONICAL_ORIGIN}/">
   <style>
     :root {
       --bg: #f6f8fb;
@@ -647,10 +658,12 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
         </span>
       </a>
       <nav class="topnav" aria-label="Primary product navigation">
-        <a href="/sheets-addon">Google Sheets Add-on Guide</a>
-        <a href="/privacy">Privacy Policy</a>
-        <a href="/terms">Terms of Service</a>
-        <a href="/support">Bookkeeper Support</a>
+        <a href="/tally-vendor-reconciliation">TallyPrime</a>
+        <a href="/xero-supplier-statement-reconciliation">Xero</a>
+        <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
+        <a href="/google-sheets-addon">Google Sheets Add-on</a>
+        <a href="/pricing">Pricing ($49/mo)</a>
+        <a href="/support">Support</a>
         <span id="entitlement-pill" class="plan-pill">1st Custom Statement Free • Pro $49/mo</span>
       </nav>
     </div>
@@ -933,10 +946,15 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
 
   <footer>
     <div>
-      <strong>ClearRecon</strong> — Deterministic Integer-Cent AP &amp; Supplier Statement Reconciliation on Cloudflare Workers &amp; SQLite Durable Objects.
+      <strong>ClearRecon by PiStack</strong> — Deterministic Integer-Cent AP &amp; Supplier Statement Reconciliation on Cloudflare Workers &amp; SQLite Durable Objects.
     </div>
-    <div style="display:flex; gap:1.1rem; flex-wrap:wrap;">
-      <a href="/sheets-addon">Google Sheets Add-on</a>
+    <div style="display:flex; gap:0.95rem; flex-wrap:wrap;">
+      <a href="/tally-vendor-reconciliation">TallyPrime</a>
+      <a href="/xero-supplier-statement-reconciliation">Xero</a>
+      <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
+      <a href="/google-sheets-addon">Google Sheets Add-on</a>
+      <a href="/pricing">Pricing</a>
+      <a href="/llms.txt">llms.txt</a>
       <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
       <a href="/support">Support</a>
@@ -1507,6 +1525,29 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
           selectTab(2, false);
           sendChatMessage(chip.getAttribute('data-chip'));
         });
+      }
+
+      // Auto-load ERP sample preset when arriving from ?preset=tally|xero|qbo|demo
+      const urlParams = new URLSearchParams(window.location.search);
+      const preset = (urlParams.get('preset') || (urlParams.get('demo') ? 'xero' : '')).toLowerCase();
+      if (preset === 'tally' || preset === 'xero' || preset === 'qbo' || preset === 'demo') {
+        elVendor.value = boot.demoVendorName;
+        elCurrency.value = boot.demoCurrency;
+        elCutoff.value = boot.demoCutoffDate;
+        elStmt.value = boot.demoStatementCsv;
+        if (preset === 'tally') {
+          elFormat.value = 'TALLY';
+          elLedger.value = boot.demoTallyLedgerCsv;
+        } else if (preset === 'qbo') {
+          elFormat.value = 'QUICKBOOKS_ONLINE';
+          elLedger.value = boot.demoQboLedgerCsv;
+        } else {
+          elFormat.value = 'AUTO';
+          elLedger.value = boot.demoLedgerCsv;
+        }
+        isDemoLoaded = true;
+        currentSessionId = null;
+        executeReconciliation(true);
       }
     })();
   </script>

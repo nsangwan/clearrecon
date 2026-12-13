@@ -40,6 +40,28 @@ DHL Express Global,PMT-9904,2026-11-17,2026-11-17,ACCPAYPAYMENT,-1500.00,USD,Ful
 DHL Express Global,INV-00819,2026-11-23,2026-12-23,ACCPAY,640.00,USD,Keyed from paper invoice (transposed 891->819)
 DHL Express Global,ACH-1130,2026-11-29,2026-11-29,ACCPAYPAYMENT,-720.00,USD,Month-end ACH payment run`;
 
+export const DEMO_TALLY_LEDGER_CSV = `Date,Particulars,Vch Type,Vch No.,Debit,Credit
+3-Nov-2026,Purchase Import Freight,Purchase,842,,1250.00
+6-Nov-2026,Customs Duty & Brokerage,Purchase,INV-00851,,680.00
+8-Nov-2026,Cold-Chain Courier Account,Purchase,854,,450.00
+11-Nov-2026,HDFC Bank NEFT Split 1,Payment,PAY-851,680.00,
+11-Nov-2026,HDFC Bank NEFT Split 2,Payment,PAY-854,450.00,
+14-Nov-2026,EU-US Pallet Freight,Purchase,INV-00870,,1500.00
+17-Nov-2026,SWIFT Outward Remittance,Payment,PMT-9904,1500.00,
+23-Nov-2026,Regional Hub Freight (Typo 891->819),Purchase,INV-00819,,640.00
+29-Nov-2026,Month-End RTGS Run,Payment,ACH-1130,720.00,`;
+
+export const DEMO_QBO_LEDGER_CSV = `Date,Transaction Type,Num,Vendor,Memo/Description,Amount,Open Balance
+11/03/2026,Bill,842,DHL Express Global,Air freight batch 42,1250.00,1250.00
+11/06/2026,Bill,INV-00851,DHL Express Global,Customs brokerage,680.00,0.00
+11/08/2026,Bill,854,DHL Express Global,Cold-chain courier,450.00,0.00
+11/11/2026,Bill Payment (Check),PAY-851,DHL Express Global,Batch payment alloc INV-00851,-680.00,0.00
+11/11/2026,Bill Payment (Check),PAY-854,DHL Express Global,Batch payment alloc INV-00854,-450.00,0.00
+11/14/2026,Bill,INV-00870,DHL Express Global,EU-US pallet express,1500.00,0.00
+11/17/2026,Bill Payment (Check),PMT-9904,DHL Express Global,Full wire sent for INV-00870,-1500.00,0.00
+11/23/2026,Bill,INV-00819,DHL Express Global,Keyed from paper invoice (transposed 891->819),640.00,640.00
+11/29/2026,Bill Payment (Check),ACH-1130,DHL Express Global,Month-end ACH payment run,-720.00,0.00`;
+
 export const DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT = `STATEMENT OF ACCOUNT — DHL EXPRESS GLOBAL
 Account: ACME-IMPORTS-4491 | Currency: USD | Statement Cutoff: 30 Nov 2026
 Opening Balance: $0.00

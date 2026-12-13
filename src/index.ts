@@ -20,7 +20,22 @@ import type {
   StatementLineType,
   SupplierStatementLine,
 } from "./engine/types";
+import {
+  CLEARRECON_INDEXNOW_KEY,
+  buildClearReconMcpManifest,
+  renderLlmsTxt,
+  renderRobotsTxt,
+  renderSitemapXml,
+} from "./distribution";
+import { handleClearReconMcpGetInfo, handleClearReconMcpPost } from "./mcp/server";
 import { renderDisputePacketHtml } from "./ui/disputePage";
+import {
+  renderClearReconPricingPage,
+  renderGoogleSheetsAddonSeoPage,
+  renderQuickBooksReconciliationPage,
+  renderTallyReconciliationPage,
+  renderXeroReconciliationPage,
+} from "./ui/seoPages";
 import {
   renderPrivacyPage,
   renderSheetsAddonPage,
@@ -35,7 +50,7 @@ export { ReconWorkspaceDO };
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, Authorization",
+  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, Authorization, Mcp-Session-Id",
 };
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -293,10 +308,25 @@ export default {
 
     try {
       // =====================================================================
-      // HTML PAGES: /, /sheets-addon, /privacy, /terms, /support, /dispute/:token
+      // HTML PAGES: /, SEO ERP Pages, /pricing, /sheets-addon, /privacy, /terms, /support, /dispute/:token
       // =====================================================================
       if (method === "GET" && pathname === "/") {
         return htmlResponse(renderWorkbenchHtml(publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/tally-vendor-reconciliation") {
+        return htmlResponse(renderTallyReconciliationPage(env, publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/xero-supplier-statement-reconciliation") {
+        return htmlResponse(renderXeroReconciliationPage(env, publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/quickbooks-ap-reconciliation") {
+        return htmlResponse(renderQuickBooksReconciliationPage(env, publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/google-sheets-addon") {
+        return htmlResponse(renderGoogleSheetsAddonSeoPage(env, publicBaseUrl));
+      }
+      if (method === "GET" && pathname === "/pricing") {
+        return htmlResponse(renderClearReconPricingPage(env, publicBaseUrl));
       }
       if (method === "GET" && pathname === "/sheets-addon") {
         return htmlResponse(renderSheetsAddonPage(publicBaseUrl));
@@ -309,6 +339,62 @@ export default {
       }
       if (method === "GET" && pathname === "/support") {
         return htmlResponse(renderSupportPage(publicBaseUrl));
+      }
+
+      // =====================================================================
+      // MCP SERVER (/mcp, /.well-known/mcp.json), AI-SEARCH (/llms.txt), CRAWLERS & INDEXNOW
+      // =====================================================================
+      if (pathname === "/mcp") {
+        if (method === "GET") {
+          return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));
+        }
+        if (method === "POST") {
+          const mcpOut = await handleClearReconMcpPost(request);
+          if (mcpOut.body === null) {
+            return new Response(null, { status: mcpOut.status, headers: CORS_HEADERS });
+          }
+          return jsonResponse(mcpOut.body, mcpOut.status);
+        }
+      }
+      if (method === "GET" && (pathname === "/.well-known/mcp.json" || pathname === "/mcp.json")) {
+        return jsonResponse(buildClearReconMcpManifest(env));
+      }
+      if (method === "GET" && pathname === "/llms.txt") {
+        return new Response(renderLlmsTxt(env), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            ...CORS_HEADERS,
+          },
+        });
+      }
+      if (method === "GET" && pathname === "/robots.txt") {
+        return new Response(renderRobotsTxt(), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (method === "GET" && pathname === "/sitemap.xml") {
+        return new Response(renderSitemapXml(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/xml; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (method === "GET" && pathname === `/${CLEARRECON_INDEXNOW_KEY}.txt`) {
+        return new Response(CLEARRECON_INDEXNOW_KEY, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
       }
 
       const disputeViewMatch = pathname.match(/^\/dispute\/([a-zA-Z0-9_-]{6,80})$/);

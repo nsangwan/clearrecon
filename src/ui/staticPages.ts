@@ -1,10 +1,28 @@
-function layoutShell(title: string, subtitle: string, bodyHtml: string): string {
+import { CLEARRECON_CANONICAL_ORIGIN } from "../distribution";
+
+function escapeAttr(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function layoutShell(title: string, subtitle: string, bodyHtml: string, path = "/"): string {
+  const canonicalUrl = `${CLEARRECON_CANONICAL_ORIGIN}${path}`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title} | ClearRecon</title>
+  <meta name="description" content="${escapeAttr(subtitle)}">
+  <link rel="canonical" href="${escapeAttr(canonicalUrl)}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ClearRecon">
+  <meta property="og:title" content="${escapeAttr(title)} | ClearRecon">
+  <meta property="og:description" content="${escapeAttr(subtitle)}">
+  <meta property="og:url" content="${escapeAttr(canonicalUrl)}">
   <style>
     :root {
       --bg: #f8fafc;
@@ -38,12 +56,13 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string): string 
   <header>
     <div class="nav-wrap">
       <a href="/" style="font-weight:700; font-size:1.05rem; color:#ffffff;">ClearRecon Workbench</a>
-      <nav style="display:flex; gap:1.1rem; flex-wrap:wrap;" aria-label="Secondary page navigation">
-        <a href="/">Open Reconciliation Workbench</a>
-        <a href="/sheets-addon">Google Sheets Add-on</a>
-        <a href="/privacy">Privacy Policy</a>
-        <a href="/terms">Terms of Service</a>
-        <a href="/support">Support</a>
+      <nav style="display:flex; gap:1rem; flex-wrap:wrap;" aria-label="Secondary page navigation">
+        <a href="/">5-Pass Workbench</a>
+        <a href="/tally-vendor-reconciliation">TallyPrime</a>
+        <a href="/xero-supplier-statement-reconciliation">Xero</a>
+        <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
+        <a href="/google-sheets-addon">Google Sheets</a>
+        <a href="/pricing">Pricing ($49/mo)</a>
       </nav>
     </div>
   </header>
@@ -55,8 +74,8 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string): string 
     </article>
   </main>
   <footer>
-    <span>ClearRecon — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
-    <span><a href="/privacy">Privacy</a> • <a href="/terms">Terms</a> • <a href="/support">Support</a></span>
+    <span>ClearRecon by PiStack — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
+    <span><a href="/pricing">Pricing</a> • <a href="/llms.txt">llms.txt</a> • <a href="/privacy">Privacy</a> • <a href="/terms">Terms</a> • <a href="/support">Support</a></span>
   </footer>
 </body>
 </html>`;
@@ -88,7 +107,8 @@ export function renderSheetsAddonPage(publicBaseUrl: string): string {
     <pre><code>POST ${publicBaseUrl}/api/v1/reconcile
 POST ${publicBaseUrl}/api/v1/extract-statement
 POST ${publicBaseUrl}/api/v1/disputes</code></pre>
-    `
+    `,
+    "/sheets-addon"
   );
 }
 
@@ -108,7 +128,8 @@ export function renderPrivacyPage(): string {
 
     <h2>4. Shareable Dispute Packets &amp; Deletion</h2>
     <p>Shareable vendor dispute links (<code>/dispute/:shareToken</code>) are created only when you click to generate a supplier packet and are protected by 128-bit cryptographically random tokens. Contact <a href="/support">ClearRecon Support</a> at any time to purge a workspace or revoke a dispute packet.</p>
-    `
+    `,
+    "/privacy"
   );
 }
 
@@ -125,7 +146,8 @@ export function renderTermsPage(): string {
 
     <h2>3. Acceptable Use &amp; Rate Limits</h2>
     <p>Each workspace is subject to fair-use monthly AI token caps enforced directly in the workspace Durable Object to ensure predictable performance across all customers. Automated abuse, scraping, or forging fraudulent supplier statements is strictly prohibited.</p>
-    `
+    `,
+    "/terms"
   );
 }
 
@@ -146,6 +168,7 @@ export function renderSupportPage(publicBaseUrl: string): string {
 
     <h2>Contact Engineering &amp; Billing Support</h2>
     <p>Open an issue or feature request on GitHub at <a href="https://github.com/nsangwan/clearrecon/issues">github.com/nsangwan/clearrecon/issues</a> for priority response within 1 business day.</p>
-    `
+    `,
+    "/support"
   );
 }
