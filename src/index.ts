@@ -44,6 +44,7 @@ import {
 } from "./ui/staticPages";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
+import { OPS_APP, emitOps, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
@@ -349,7 +350,7 @@ export default {
           return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));
         }
         if (method === "POST") {
-          const mcpOut = await handleClearReconMcpPost(request);
+          const mcpOut = await handleClearReconMcpPost(request, (ev) => emitOps(ctx, request, ev));
           if (mcpOut.body === null) {
             return new Response(null, { status: mcpOut.status, headers: CORS_HEADERS });
           }
@@ -443,12 +444,26 @@ export default {
       // POST /api/v1/extract-statement (Unstructured PDF / OCR / Email Text)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/extract-statement") {
+        emitOps(ctx, request, {
+          app: OPS_APP,
+          kind: "funnel",
+          stage: "real_run",
+          route: pathname,
+        });
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           rawText?: string;
           defaultCurrency?: string;
         };
         if (!body.rawText || !body.rawText.trim()) {
+          emitOps(ctx, request, {
+            app: OPS_APP,
+            kind: "friction",
+            route: pathname,
+            category: "verifier_fail",
+            rule: "MISSING_RAW_TEXT",
+            message: "Statement extractor called with empty rawText payload.",
+          });
           return jsonResponse(
             {
               ok: false,
@@ -474,6 +489,19 @@ export default {
             ? await wsStub.recordAiUsage(workspaceId, extracted.tokensUsed)
             : budget.entitlement;
 
+        if (extracted.lines.length === 0 || !extracted.balanceEquationVerified) {
+          emitOps(ctx, request, {
+            app: OPS_APP,
+            kind: "friction",
+            route: pathname,
+            category: "verifier_fail",
+            rule: extracted.lines.length === 0 ? "EXTRACT_ZERO_LINES" : "EXTRACT_BALANCE_MISMATCH",
+            message: sanitizeOpsMessage(
+              `Extracted ${extracted.lines.length} line(s) via ${extracted.extractionMethod}; balanceEquationVerified=${extracted.balanceEquationVerified}`
+            ),
+          });
+        }
+
         return jsonResponse({
           ok: true,
           workspaceId,
@@ -486,6 +514,12 @@ export default {
       // POST /api/v1/reconcile (5-Pass Deterministic Matcher + DO Persistence)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/reconcile") {
+        emitOps(ctx, request, {
+          app: OPS_APP,
+          kind: "funnel",
+          stage: "real_run",
+          route: pathname,
+        });
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           vendorName?: string;
@@ -568,6 +602,16 @@ export default {
         }
 
         if (statementLines.length === 0 && ledgerLines.length === 0) {
+          emitOps(ctx, request, {
+            app: OPS_APP,
+            kind: "friction",
+            route: pathname,
+            category: "verifier_fail",
+            rule: "PARSE_EMPTY_LINES",
+            message: sanitizeOpsMessage(
+              `No valid statement or AP ledger lines parsed${warnings[0] ? `: ${warnings[0]}` : ""}`
+            ),
+          });
           return jsonResponse(
             {
               ok: false,
@@ -615,6 +659,25 @@ export default {
             },
             402
           );
+        }
+
+        if (
+          !rpcRes.result.balanceProof.isPennyExact ||
+          (!isBuiltInDemo && (rpcRes.result.unmatched.length > 0 || warnings.length > 0))
+        ) {
+          const firstRule = !rpcRes.result.balanceProof.isPennyExact
+            ? "BALANCE_PROOF_DRIFT"
+            : rpcRes.result.unmatched[0]?.kind || "CSV_PARSE_WARNING";
+          emitOps(ctx, request, {
+            app: OPS_APP,
+            kind: "friction",
+            route: pathname,
+            category: "verifier_fail",
+            rule: firstRule,
+            message: sanitizeOpsMessage(
+              `${rpcRes.result.detectedLedgerFormat}: ${rpcRes.result.unmatched.length} unmatched item(s), ${warnings.length} parse warning(s), isPennyExact=${rpcRes.result.balanceProof.isPennyExact}`
+            ),
+          });
         }
 
         return jsonResponse({
@@ -918,6 +981,16 @@ export default {
           customerId,
         });
 
+        if (!applied.duplicate && applied.entitlement.plan === "PRO") {
+          emitOps(ctx, request, {
+            app: OPS_APP,
+            kind: "funnel",
+            stage: "checkout_paid",
+            route: pathname,
+            context: `${provider}:${eventType}`,
+          });
+        }
+
         return jsonResponse({
           ok: true,
           provider,
@@ -929,6 +1002,14 @@ export default {
       return jsonResponse({ ok: false, error: `Route not found: ${method} ${pathname}` }, 404);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unexpected internal error";
+      emitOps(ctx, request, {
+        app: OPS_APP,
+        kind: "error",
+        route: pathname,
+        errorName: error instanceof Error ? error.name : "Error",
+        message: sanitizeOpsMessage(message),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
       console.error(
         JSON.stringify({
           message: "unhandled_worker_error",

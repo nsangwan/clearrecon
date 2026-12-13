@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   generateCopilotResponse,
   parseVendorRuleIntent,
@@ -772,5 +772,113 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     );
     expect(opt.status).toBe(204);
     expect(opt.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+
+  it("embeds ops.preps.in/beacon.js + 1-click data-ops-report and emits funnel/friction telemetry", async () => {
+    const { env } = createMockWorkerEnv();
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(p: Promise<unknown>) {
+        pending.push(p);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const homeRes = await worker.fetch(new Request("https://clearrecon.test/"), env, ctx);
+    const homeHtml = await homeRes.text();
+    expect(homeHtml).toContain('src="https://ops.preps.in/beacon.js" data-app="clearrecon"');
+    expect(homeHtml).toContain("data-ops-report");
+
+    const captured: any[] = [];
+    const sentryEnvelopes: string[] = [];
+    const origFetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr === "https://ops.preps.in/v1/ingest") {
+        captured.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (urlStr.includes("o4511750465650688.ingest.de.sentry.io/api/4512593906761808/envelope/")) {
+        sentryEnvelopes.push(String(init?.body ?? ""));
+        return new Response(JSON.stringify({ id: "00000000000000000000000000000000" }), { status: 200 });
+      }
+      return origFetch(input as any, init);
+    });
+
+    try {
+      await worker.fetch(
+        new Request("https://clearrecon.preps.in/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-ops-telemetry-test": "1",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "mcp-ops-1",
+            method: "tools/call",
+            params: {
+              name: "reconcile_vendor_statement",
+              arguments: {
+                vendorName: "Test Supplier",
+                statementLines: [{ date: "2026-11-01", reference: "INV-1", type: "INVOICE", amount: "100.00" }],
+                ledgerLines: [],
+              },
+            },
+          }),
+        }),
+        env,
+        ctx
+      );
+
+      await worker.fetch(
+        new Request("https://clearrecon.preps.in/api/v1/reconcile", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-ops-telemetry-test": "1",
+          },
+          body: JSON.stringify({ statementCsv: "", ledgerCsv: "" }),
+        }),
+        env,
+        ctx
+      );
+
+      await Promise.all(pending);
+
+      expect(captured).toContainEqual(
+        expect.objectContaining({
+          app: "clearrecon",
+          kind: "funnel",
+          stage: "mcp_call",
+          route: "/mcp",
+          context: "reconcile_vendor_statement",
+        })
+      );
+      expect(captured).toContainEqual(
+        expect.objectContaining({
+          app: "clearrecon",
+          kind: "funnel",
+          stage: "real_run",
+          route: "/api/v1/reconcile",
+        })
+      );
+      expect(captured).toContainEqual(
+        expect.objectContaining({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/api/v1/reconcile",
+          category: "verifier_fail",
+          rule: "PARSE_EMPTY_LINES",
+        })
+      );
+      expect(sentryEnvelopes.length).toBeGreaterThanOrEqual(1);
+      const sentryPayload = JSON.parse(sentryEnvelopes[sentryEnvelopes.length - 1].split("\n")[2]);
+      expect(sentryPayload.level).toBe("warning");
+      expect(sentryPayload.tags.app).toBe("clearrecon");
+      expect(sentryPayload.tags.rule).toBe("PARSE_EMPTY_LINES");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -4,6 +4,7 @@ import { parseMoneyToCents } from "../engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
 import { parseLedgerCsv, parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
+import { OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
 import type {
   ApLedgerLine,
   CsvExportTarget,
@@ -524,7 +525,10 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
   };
 }
 
-export async function handleClearReconMcpPost(request: Request): Promise<{
+export async function handleClearReconMcpPost(
+  request: Request,
+  onOpsEvent?: (event: OpsEventPayload) => void
+): Promise<{
   status: number;
   body: unknown | null;
 }> {
@@ -613,9 +617,25 @@ export async function handleClearReconMcpPost(request: Request): Promise<{
         ? (params.arguments as Record<string, unknown>)
         : {};
 
+    onOpsEvent?.({
+      app: OPS_APP,
+      kind: "funnel",
+      stage: "mcp_call",
+      route: "/mcp",
+      context: toolName || "unknown",
+    });
+
     if (toolName === "reconcile_vendor_statement") {
       const outcome = runDeterministicReconcileFromArgs(args);
       if (!outcome.ok) {
+        onOpsEvent?.({
+          app: OPS_APP,
+          kind: "friction",
+          route: "/mcp",
+          category: "verifier_fail",
+          rule: "MCP_PARSE_EMPTY_LINES",
+          message: sanitizeOpsMessage(outcome.error),
+        });
         return {
           status: 200,
           body: {
@@ -624,6 +644,21 @@ export async function handleClearReconMcpPost(request: Request): Promise<{
             error: { code: -32602, message: outcome.error },
           },
         };
+      }
+      if (!outcome.result.balanceProof.isPennyExact || outcome.result.unmatched.length > 0) {
+        const firstRule = !outcome.result.balanceProof.isPennyExact
+          ? "BALANCE_PROOF_DRIFT"
+          : outcome.result.unmatched[0]?.kind || "UNMATCHED_DISCREPANCY";
+        onOpsEvent?.({
+          app: OPS_APP,
+          kind: "friction",
+          route: "/mcp",
+          category: "verifier_fail",
+          rule: firstRule,
+          message: sanitizeOpsMessage(
+            `${outcome.result.detectedLedgerFormat}: ${outcome.result.unmatched.length} unmatched item(s), isPennyExact=${outcome.result.balanceProof.isPennyExact}`
+          ),
+        });
       }
       return {
         status: 200,

@@ -783,7 +783,12 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
           <h2 id="proof-heading" style="margin:0; font-size:1.08rem;">Deterministic Penny-Exact Balance Proof</h2>
           <p id="proof-subtitle" style="margin:0.15rem 0 0; font-size:0.83rem; color:var(--ink-muted);"></p>
         </div>
-        <span id="proof-badge" class="proof-badge">VERIFIED TO $0.00 UNEXPLAINED</span>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.55rem;">
+          <span id="proof-badge" class="proof-badge">VERIFIED TO $0.00 UNEXPLAINED</span>
+          <button type="button" id="btn-flag-ops" class="btn" style="font-size:0.78rem; padding:0.35rem 0.7rem;" data-ops-report data-ops-rule="RECON_CSV_OR_MATCH_EDGE_CASE" data-ops-detail="User flagged supplier statement or ERP ledger edge case for auto-fix">
+            Flag ERP format or matching edge case — sends anonymized diagnostic rule to PiStack engineering
+          </button>
+        </div>
       </div>
       <div class="kpi-grid" id="kpi-grid"></div>
       <div class="equation-strip" id="equation-strip"></div>
@@ -1174,6 +1179,11 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
           result.vendorName + ' as of ' + result.statementCutoffDate +
           (result.appliedRule ? ' • Learned rule applied (' + result.appliedRule.vendorName + ')' : '');
 
+        const flagBtn = document.getElementById('btn-flag-ops');
+        if (flagBtn) {
+          flagBtn.setAttribute('data-ops-rule', result.detectedLedgerFormat + '_' + (result.unmatched[0]?.kind || 'MATCH_CHECK'));
+          flagBtn.setAttribute('data-ops-detail', 'Format ' + result.detectedLedgerFormat + ': ' + result.unmatched.length + ' unmatched, isPennyExact=' + bp.isPennyExact);
+        }
         const proofBadge = document.getElementById('proof-badge');
         proofBadge.textContent = bp.isPennyExact
           ? 'PENNY-EXACT VERIFIED (UNEXPLAINED DIFF: ' + fmtMoney(bp.unexplainedDiffCents, ccy) + ')'
@@ -1551,6 +1561,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
       }
     })();
   </script>
+  <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
 }

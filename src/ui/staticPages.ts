@@ -77,6 +77,7 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string, path = "
     <span>ClearRecon by PiStack — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
     <span><a href="/pricing">Pricing</a> • <a href="/llms.txt">llms.txt</a> • <a href="/privacy">Privacy</a> • <a href="/terms">Terms</a> • <a href="/support">Support</a></span>
   </footer>
+  <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
 }

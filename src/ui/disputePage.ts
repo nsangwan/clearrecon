@@ -380,6 +380,7 @@ export function renderDisputePacketHtml(packet: DisputePacket, publicBaseUrl: st
       });
     })();
   </script>
+  <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
 }
