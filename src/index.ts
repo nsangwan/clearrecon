@@ -51,7 +51,7 @@ export { ReconWorkspaceDO };
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, Authorization, Mcp-Session-Id",
 };
 
@@ -281,11 +281,10 @@ function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>):
   return null;
 }
 
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+const router = {
+  async dispatch(request: Request, env: Env, ctx: ExecutionContext, method: string): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
-    const method = request.method.toUpperCase();
 
     if (method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -302,7 +301,7 @@ export default {
     console.log(
       JSON.stringify({
         message: "incoming_request",
-        method,
+        method: request.method,
         path: pathname,
         workspaceId,
       })
@@ -1013,12 +1012,21 @@ export default {
       console.error(
         JSON.stringify({
           message: "unhandled_worker_error",
-          method,
+          method: request.method,
           path: pathname,
           error: message,
         })
       );
       return jsonResponse({ ok: false, error: message }, 500);
     }
+  },
+};
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const method = request.method.toUpperCase();
+    const isHead = method === "HEAD";
+    const response = await router.dispatch(request, env, ctx, isHead ? "GET" : method);
+    return isHead ? new Response(null, response) : response;
   },
 } satisfies ExportedHandler<Env>;
