@@ -102,12 +102,14 @@ export const DEMO_LEDGERS = {
 
 // A one-sided reconciliation can also consist entirely of sample data.
 export function isSampleInput(input: {
+  isSample?: unknown;
   statementLines?: unknown;
   ledgerLines?: unknown;
   statementCsv?: unknown;
   statementRawText?: unknown;
   ledgerCsv?: unknown;
 }): boolean {
+  if (input.isSample === true) return true;
   if (Array.isArray(input.statementLines) && input.statementLines.length) return false;
   if (Array.isArray(input.ledgerLines) && input.ledgerLines.length) return false;
   const normalize = (value: unknown) =>

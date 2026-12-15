@@ -66,6 +66,10 @@ const LINE_ITEM_JSON_SCHEMA = {
 };
 
 const RECONCILIATION_INPUTS = {
+  isSample: {
+    type: "boolean",
+    description: "Set true for synthetic examples and test data to count the run as a sample.",
+  },
   vendorName: {
     type: "string",
     description: "Supplier name, e.g. DHL Express. Defaults to the first ledger vendor or Supplier.",
@@ -286,13 +290,7 @@ function normalizeMcpLedgerLines(
   return out;
 }
 
-function runDeterministicReconcileFromArgs(args: Record<string, unknown>): {
-  ok: true;
-  result: ReconciliationResult;
-} | {
-  ok: false;
-  error: string;
-} {
+function parseReconciliationInputs(args: Record<string, unknown>) {
   const currency =
     typeof args.currency === "string" && args.currency.trim()
       ? args.currency.trim().toUpperCase()
@@ -343,12 +341,19 @@ function runDeterministicReconcileFromArgs(args: Record<string, unknown>): {
     warnings.push(...parsedLed.warnings);
   }
 
+  return { currency, statementLines, ledgerLines, statementOpeningCents, ledgerOpeningCents, detectedLedgerFormat, warnings };
+}
+
+function runDeterministicReconcileFromArgs(args: Record<string, unknown>) {
+  let inputs;
+  try {
+    inputs = parseReconciliationInputs(args);
+  } catch {
+    return { ok: false, rule: "MCP_PARSE_INVALID_LINES" } as const;
+  }
+  const { statementLines, ledgerLines } = inputs;
   if (statementLines.length === 0 && ledgerLines.length === 0) {
-    return {
-      ok: false,
-      error:
-        "Provide supplier statement data (statementCsv, statementRawText, or statementLines) and/or AP ledger data (ledgerCsv or ledgerLines).",
-    };
+    return { ok: false, rule: "MCP_PARSE_EMPTY_LINES" } as const;
   }
 
   const vendorName =
@@ -381,20 +386,51 @@ function runDeterministicReconcileFromArgs(args: Record<string, unknown>): {
   }
 
   const result = reconcileStatementVsLedger({
+    ...inputs,
     vendorName,
-    currency,
     statementCutoffDate:
       typeof args.statementCutoffDate === "string" ? args.statementCutoffDate : undefined,
-    statementOpeningCents,
-    ledgerOpeningCents,
-    detectedLedgerFormat,
-    statementLines,
-    ledgerLines,
     vendorRule,
-    warnings,
   });
 
-  return { ok: true, result };
+  return { ok: true, result } as const;
+}
+
+function invalidToolInput(
+  id: unknown,
+  tool: "reconcile_vendor_statement" | "summarize_discrepancies",
+  rule: "MCP_PARSE_EMPTY_LINES" | "MCP_PARSE_INVALID_LINES" | "MCP_INVALID_RECONCILIATION_RESULT",
+  onOpsEvent?: (event: OpsEventPayload) => void
+) {
+  const summary = tool === "summarize_discrepancies";
+  const message = summary
+    ? "Provide either 'reconciliationResult' (from reconcile_vendor_statement) or valid statement + ledger inputs."
+    : "Provide supplier statement data (statementCsv, statementRawText, or statementLines) and/or AP ledger data (ledgerCsv or ledgerLines).";
+  const invoice = { reference: "INV-1", amountCents: 100 };
+  const repairHint = {
+    rule,
+    missingOrInvalidFields: [
+      ...(summary ? ["reconciliationResult"] : []),
+      "statementCsv | statementRawText | statementLines",
+      "ledgerCsv | ledgerLines",
+    ],
+    recommendedAction: summary
+      ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply statement and ledger rows with nonzero amounts."
+      : "Supply statement and ledger rows with a reference and a nonzero integer amountCents on each row.",
+    minimalExample: { isSample: true, statementLines: [invoice], ledgerLines: [invoice] },
+  };
+  onOpsEvent?.({
+    app: OPS_APP,
+    kind: "friction",
+    route: "/mcp",
+    category: "verifier_fail",
+    rule,
+    message: sanitizeOpsMessage(message),
+  });
+  return {
+    status: 200,
+    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { repairHint } } },
+  };
 }
 
 function buildDiscrepancySummary(
@@ -646,22 +682,7 @@ export async function handleClearReconMcpPost(
     if (toolName === "reconcile_vendor_statement") {
       const outcome = runDeterministicReconcileFromArgs(args);
       if (!outcome.ok) {
-        onOpsEvent?.({
-          app: OPS_APP,
-          kind: "friction",
-          route: "/mcp",
-          category: "verifier_fail",
-          rule: "MCP_PARSE_EMPTY_LINES",
-          message: sanitizeOpsMessage(outcome.error),
-        });
-        return {
-          status: 200,
-          body: {
-            jsonrpc: "2.0",
-            id: rpcId,
-            error: { code: -32602, message: outcome.error },
-          },
-        };
+        return invalidToolInput(rpcId, toolName, outcome.rule, onOpsEvent);
       }
       if (!outcome.result.balanceProof.isPennyExact || outcome.result.unmatched.length > 0) {
         const firstRule = !outcome.result.balanceProof.isPennyExact
@@ -695,38 +716,28 @@ export async function handleClearReconMcpPost(
     }
 
     if (toolName === "summarize_discrepancies") {
-      let reconResult: ReconciliationResult | undefined;
+      const exportFormat = typeof args.exportFormat === "string" ? args.exportFormat : undefined;
+      let summaryOut;
       let reconciledInput = false;
       if (
         typeof args.reconciliationResult === "object" &&
         args.reconciliationResult !== null &&
         "balanceProof" in args.reconciliationResult
       ) {
-        reconResult = args.reconciliationResult as ReconciliationResult;
+        try {
+          summaryOut = buildDiscrepancySummary(args.reconciliationResult as ReconciliationResult, exportFormat);
+        } catch {
+          return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", onOpsEvent);
+        }
       } else {
         const outcome = runDeterministicReconcileFromArgs(args);
         if (!outcome.ok) {
-          return {
-            status: 200,
-            body: {
-              jsonrpc: "2.0",
-              id: rpcId,
-              error: {
-                code: -32602,
-                message:
-                  "Provide either 'reconciliationResult' (from reconcile_vendor_statement) or valid statement + ledger inputs.",
-              },
-            },
-          };
+          const rule = args.reconciliationResult === undefined ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
+          return invalidToolInput(rpcId, toolName, rule, onOpsEvent);
         }
-        reconResult = outcome.result;
+        summaryOut = buildDiscrepancySummary(outcome.result, exportFormat);
         reconciledInput = true;
       }
-
-      const summaryOut = buildDiscrepancySummary(
-        reconResult,
-        typeof args.exportFormat === "string" ? args.exportFormat : undefined
-      );
 
       const output = { ...summaryOut, proUpgrade: proUpgrade(env) };
       if (onOpsEvent && reconciledInput) emitRun(onOpsEvent, request, "/mcp", isSampleInput(args), true);
