@@ -35,13 +35,13 @@ export interface RawMcpLineInput {
 const LINE_ITEM_JSON_SCHEMA = {
   type: "object",
   properties: {
-    id: { type: "string" },
-    date: { type: "string", description: "Transaction date (YYYY-MM-DD, DD-MMM-YYYY, or MM/DD/YYYY)." },
-    reference: { type: "string", description: "Invoice, bill, credit note, or payment reference number." },
+    id: { type: "string", description: "Unique row ID, e.g. row-42. Defaults to stmt-1 or led-1 by row position." },
+    date: { type: "string", description: "Transaction date, e.g. 2026-03-31 or 31-Mar-2026. Defaults to 1970-01-01." },
+    reference: { type: "string", description: "Document reference for matching, e.g. INV-42. Defaults to STMT-1 or LED-1 by row position." },
     type: {
       type: "string",
       enum: ["INVOICE", "CREDIT_NOTE", "PAYMENT"],
-      description: "Transaction polarity on Accounts Payable.",
+      description: "INVOICE increases payables. CREDIT_NOTE and PAYMENT reduce them. Inferred from sign and reference when omitted.",
     },
     amount: {
       oneOf: [{ type: "string" }, { type: "number" }],
@@ -49,73 +49,97 @@ const LINE_ITEM_JSON_SCHEMA = {
     },
     amountCents: {
       type: "integer",
-      description: "Optional exact integer cents magnitude (e.g. 125000 for $1,250.00).",
+      description: "Signed integer cents, e.g. 125000 for $1,250.00. Overrides amount, debit and credit.",
     },
-    debit: { oneOf: [{ type: "string" }, { type: "number" }] },
-    credit: { oneOf: [{ type: "string" }, { type: "number" }] },
-    currency: { type: "string", description: "ISO 4217 currency code (e.g. USD, EUR, GBP, INR)." },
-    description: { type: "string" },
+    debit: {
+      oneOf: [{ type: "string" }, { type: "number" }],
+      description: "Debit magnitude in decimal units, e.g. 25.50. Increases statement payables or reduces ledger payables. Defaults to zero.",
+    },
+    credit: {
+      oneOf: [{ type: "string" }, { type: "number" }],
+      description: "Credit magnitude in decimal units, e.g. 25.50. Reduces statement payables or increases ledger payables. Defaults to zero.",
+    },
+    currency: { type: "string", description: "ISO 4217 row currency, e.g. INR. Defaults to the reconciliation currency." },
+    description: { type: "string", description: "Optional transaction memo, e.g. March freight charges." },
   },
 };
+
+const RECONCILIATION_INPUTS = {
+  vendorName: {
+    type: "string",
+    description: "Supplier name, e.g. DHL Express. Defaults to the first ledger vendor or Supplier.",
+  },
+  currency: {
+    type: "string",
+    description: "3-letter ISO 4217 currency code (default: 'USD'; supports INR, EUR, GBP, AUD, CAD).",
+  },
+  statementCutoffDate: {
+    type: "string",
+    description: "Statement closing date in YYYY-MM-DD format, e.g. 2026-03-31. Defaults to the latest transaction date.",
+  },
+  forceLedgerFormat: {
+    type: "string",
+    enum: ["XERO", "QUICKBOOKS_ONLINE", "TALLY", "ZOHO_BOOKS", "GENERIC_CSV"],
+    description: "Ledger format override, e.g. TALLY. Defaults to CSV auto-detection or GENERIC_CSV for structured rows.",
+  },
+  statementCsv: {
+    type: "string",
+    description: "Supplier CSV or TSV with headers such as Date,Reference,Amount. Takes precedence over statementRawText.",
+  },
+  statementRawText: {
+    type: "string",
+    description: "Plain text copied from a statement or email, e.g. 2026-03-31 INV-42 125.00. Used when no statement rows or CSV are supplied.",
+  },
+  ledgerCsv: {
+    type: "string",
+    description: "AP ledger CSV or TSV with headers, e.g. a TallyPrime export with Date,Reference,Debit,Credit. Used when ledgerLines is empty.",
+  },
+  statementLines: {
+    type: "array",
+    items: LINE_ITEM_JSON_SCHEMA,
+    description: "Supplier rows with amountCents, debit/credit or amount, in that priority order. Nonempty arrays override statementCsv and statementRawText.",
+  },
+  ledgerLines: {
+    type: "array",
+    items: LINE_ITEM_JSON_SCHEMA,
+    description: "AP rows with amountCents, amount or debit/credit, in that priority order. Nonempty arrays override ledgerCsv.",
+  },
+};
+
+function readOnlyTool(title: string) {
+  return {
+    title,
+    annotations: {
+      title,
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  };
+}
 
 export const CLEARRECON_MCP_TOOLS = [
   {
     name: "reconcile_vendor_statement",
+    ...readOnlyTool("Reconcile Vendor Statement"),
     description:
       "Runs ClearRecon's 100% deterministic 5-pass integer-cent reconciliation engine comparing a supplier statement (CSV/TSV, unstructured text, or JSON lines) against an Accounts Payable ledger from TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, or Generic CSV. Proves closing balance gap to $0.00 unexplained drift and classifies missing invoices, duplicate charges, unapplied credits, bank wire fees, typo references, split remittances, and payments in transit.",
     inputSchema: {
       type: "object",
       properties: {
-        vendorName: {
-          type: "string",
-          description: "Supplier / Sundry Creditor name (e.g. 'DHL Express Global').",
-        },
-        currency: {
-          type: "string",
-          description: "3-letter ISO 4217 currency code (default: 'USD'; supports INR, EUR, GBP, AUD, CAD).",
-        },
-        statementCutoffDate: {
-          type: "string",
-          description: "Optional statement cutoff date in YYYY-MM-DD format.",
-        },
-        forceLedgerFormat: {
-          type: "string",
-          enum: ["XERO", "QUICKBOOKS_ONLINE", "TALLY", "ZOHO_BOOKS", "GENERIC_CSV"],
-          description: "Optional explicit ERP format override (auto-detected when omitted).",
-        },
-        statementCsv: {
-          type: "string",
-          description: "Supplier statement CSV or TSV text.",
-        },
-        statementRawText: {
-          type: "string",
-          description: "Unstructured pasted supplier PDF or email statement text.",
-        },
-        ledgerCsv: {
-          type: "string",
-          description: "Accounts Payable ledger CSV/TSV exported from TallyPrime, Xero, QuickBooks Online, Zoho Books, or Google Sheets.",
-        },
-        statementLines: {
-          type: "array",
-          items: LINE_ITEM_JSON_SCHEMA,
-          description: "Structured array of supplier statement lines (alternative to statementCsv).",
-        },
-        ledgerLines: {
-          type: "array",
-          items: LINE_ITEM_JSON_SCHEMA,
-          description: "Structured array of AP ledger lines (alternative to ledgerCsv).",
-        },
+        ...RECONCILIATION_INPUTS,
         statementOpeningCents: {
           type: "integer",
-          description: "Optional supplier statement opening balance in integer cents.",
+          description: "Supplier opening balance in cents, e.g. 5000 for $50. Defaults to the parsed balance or zero. Raw text extraction supplies its own balance.",
         },
         ledgerOpeningCents: {
           type: "integer",
-          description: "Optional AP ledger opening balance in integer cents.",
+          description: "AP opening balance in cents, e.g. 5000 for $50. Defaults to the CSV balance or zero.",
         },
         maxWriteOffCents: {
           type: "integer",
-          description: "Optional auto-write-off threshold in integer cents for small bank/wire fees (e.g. 1500 for $15.00).",
+          description: "Maximum fee in cents to classify as a write-off, e.g. 1500 for $15. Defaults to zero (disabled).",
         },
         writeOffAccount: {
           type: "string",
@@ -123,13 +147,14 @@ export const CLEARRECON_MCP_TOOLS = [
         },
         cutoffIgnoreDays: {
           type: "integer",
-          description: "Optional window in days around statementCutoffDate to annotate payments in transit (e.g. 3).",
+          description: "Days around statementCutoffDate to flag payments in transit, e.g. 3. Defaults to zero (disabled).",
         },
       },
     },
   },
   {
     name: "summarize_discrepancies",
+    ...readOnlyTool("Summarize Discrepancies"),
     description:
       "Summarizes AP reconciliation discrepancies from either a ReconciliationResult object or raw supplier statement + AP ledger inputs. Returns the penny-verified Balance Proof equation, categorized action buckets (missing supplier invoices needing PDF copies, duplicate charges to reject, unapplied credit notes, wire/FX variances, payments in transit), a ready-to-send vendor AR follow-up email draft, and an ERP adjustment CSV (TALLY, XERO, or QUICKBOOKS_ONLINE).",
     inputSchema: {
@@ -137,20 +162,9 @@ export const CLEARRECON_MCP_TOOLS = [
       properties: {
         reconciliationResult: {
           type: "object",
-          description: "Existing ReconciliationResult object returned by reconcile_vendor_statement.",
+          description: "Full result object from reconcile_vendor_statement, including balanceProof. When provided, replaces raw statement and ledger inputs.",
         },
-        vendorName: { type: "string" },
-        currency: { type: "string" },
-        statementCutoffDate: { type: "string" },
-        forceLedgerFormat: {
-          type: "string",
-          enum: ["XERO", "QUICKBOOKS_ONLINE", "TALLY", "ZOHO_BOOKS", "GENERIC_CSV"],
-        },
-        statementCsv: { type: "string" },
-        statementRawText: { type: "string" },
-        ledgerCsv: { type: "string" },
-        statementLines: { type: "array", items: LINE_ITEM_JSON_SCHEMA },
-        ledgerLines: { type: "array", items: LINE_ITEM_JSON_SCHEMA },
+        ...RECONCILIATION_INPUTS,
         exportFormat: {
           type: "string",
           enum: ["XERO", "QUICKBOOKS_ONLINE", "TALLY"],

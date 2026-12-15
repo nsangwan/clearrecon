@@ -60,10 +60,22 @@ function extractJsonLd(html: string): any {
 
 describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & IndexNow", () => {
   it("publishes the production MCP Registry entry", () => {
-    expect(registry.version).toBe("1.0.1");
+    expect(registry.version).toBe("1.0.2");
+    expect(registry.icons).toEqual([
+      { src: "https://clearrecon.pistacks.com/icon.svg", mimeType: "image/svg+xml", sizes: ["any"] },
+    ]);
     expect(registry.description.length).toBeLessThanOrEqual(100);
     expect(registry.websiteUrl).toBe("https://clearrecon.pistacks.com");
     expect(registry.remotes[0].url).toBe("https://clearrecon.pistacks.com/mcp");
+  });
+
+  it.each(["/icon.svg", "/favicon.ico"])("serves the brand SVG at %s", async (path) => {
+    const { env, ctx } = createTestEnv();
+    const res = await worker.fetch(new Request(registry.websiteUrl + path), env, ctx);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("image/svg+xml; charset=utf-8");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    expect(await res.text()).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
   });
 
   it.each(["GET", "HEAD"])("redirects legacy %s requests with the path and query intact", async (method) => {
@@ -222,6 +234,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       const manifest = (await res.json()) as any;
       expect(manifest.name).toBe("clearrecon");
       expect(manifest.version).toBe(registry.version);
+      expect(manifest.icons).toEqual(registry.icons);
       expect(manifest.publisher.url).toBe("https://pistacks.com");
       expect(manifest.publisher.supportEmail).toBe("hello@pistacks.com");
       expect(manifest.publisher.name).toBe("PiStack");
@@ -300,6 +313,26 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       "reconcile_vendor_statement",
       "summarize_discrepancies",
     ]);
+    function checkDescriptions(schema: any) {
+      for (const [key, property] of Object.entries<any>(schema.properties ?? {})) {
+        expect(property.description, key).toMatch(/\S/);
+        checkDescriptions(property);
+      }
+      if (schema.items) checkDescriptions(schema.items);
+    }
+
+    for (const tool of listJson.result.tools) {
+      expect(tool.title).toMatch(/\S/);
+      expect(tool.annotations).toEqual({
+        title: tool.title,
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+      expect(tool.inputSchema.properties).toBeDefined();
+      checkDescriptions(tool.inputSchema);
+    }
   });
 
   it("executes POST /mcp tools/call for reconcile_vendor_statement across TallyPrime, Xero, and QuickBooks Online with $0.00 drift", async () => {

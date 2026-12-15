@@ -45,6 +45,7 @@ import {
   renderSupportPage,
   renderTermsPage,
 } from "./ui/staticPages";
+import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
 import { OPS_APP, emitOps, sanitizeOpsMessage } from "./opsTelemetry";
@@ -353,6 +354,16 @@ const router = {
       // =====================================================================
       // MCP SERVER (/mcp, /.well-known/mcp.json), AI-SEARCH (/llms.txt), CRAWLERS & INDEXNOW
       // =====================================================================
+      if (method === "GET" && (pathname === "/icon.svg" || pathname === "/favicon.ico")) {
+        return new Response(CLEARRECON_ICON_SVG, {
+          headers: {
+            "Content-Type": "image/svg+xml; charset=utf-8",
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            ...CORS_HEADERS,
+          },
+        });
+      }
       if (pathname === "/mcp") {
         if (method === "GET") {
           return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));

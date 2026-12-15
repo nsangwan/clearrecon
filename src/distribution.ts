@@ -61,6 +61,7 @@ export function buildClearReconMcpManifest(env: Env) {
     description:
       "Penny-exact integer-cent supplier statement vs Accounts Payable ledger reconciliation engine for TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, and Google Sheets. Returns mathematically proven closing balance equations and categorized AP discrepancies.",
     version: registry.version,
+    icons: registry.icons,
     protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
     publisher: {
       name: "PiStack",
