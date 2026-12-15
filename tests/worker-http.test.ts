@@ -16,6 +16,8 @@ import type {
   ReconcileRpcRequest,
 } from "../src/do/ReconWorkspaceDO";
 import {
+  DEMO_INR_STATEMENT_CSV,
+  DEMO_LEDGERS,
   DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT,
   DEMO_STATEMENT_CSV,
   DEMO_XERO_LEDGER_CSV,
@@ -923,18 +925,31 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
       const post = (path: string, body: unknown) => worker.fetch(
         new Request("https://clearrecon.pistacks.com/api/v1/" + path, {
-          method: "POST", headers: { "x-ops-telemetry-test": "1", "Content-Type": "application/json" },
+          method: "POST",
+          headers: {
+            "x-ops-telemetry-test": "1",
+            "Content-Type": "application/json",
+            "X-Workspace-Id": "ws_ops_test",
+          },
           body: JSON.stringify(body),
         }), env, ctx
       );
       expect((await post("extract-statement", { rawText: " " })).status).toBe(400);
-      expect(captured.filter(e => e.stage?.endsWith("_run"))).toEqual([]);
+      const stages = (route: string) => captured
+        .filter(e => e.route === route && e.kind === "funnel")
+        .map(e => e.stage);
+      expect(stages("/mcp")).toEqual(["mcp_call", "real_run", "own_data_success"]);
+      expect(stages("/api/v1/extract-statement")).toEqual([]);
+      expect(stages("/api/v1/reconcile")).toEqual([]);
       for (const ledgerCsv of [DEMO_XERO_LEDGER_CSV, DEMO_XERO_LEDGER_CSV.replace("1250.00", "1251.00")]) {
         const response = await post("reconcile", { isDemo: true, statementCsv: DEMO_STATEMENT_CSV, ledgerCsv });
         expect(response.status).toBe(200);
       }
-      expect(captured.filter(e => e.stage?.endsWith("_run")).map(e => e.stage))
-        .toEqual(["sample_run", "real_run"]);
+      const blocked = await post("reconcile", {
+        statementLines: [{ reference: "BLOCKED", amountCents: 500 }],
+      });
+      expect(blocked.status).toBe(402);
+      expect(stages("/api/v1/reconcile")).toEqual(["sample_run", "real_run", "own_data_success"]);
 
       await Promise.all(pending);
 
@@ -970,6 +985,59 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
           tags: expect.objectContaining({ app: "clearrecon", rule: "PARSE_EMPTY_LINES" }),
         })
       );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("commercial run telemetry", () => {
+  const custom = {
+    statementLines: [{ reference: "A17", amountCents: 1234 }],
+    ledgerLines: [{ reference: "A17", amountCents: 1234 }],
+  };
+  const demo = { statementCsv: DEMO_STATEMENT_CSV, ledgerCsv: DEMO_XERO_LEDGER_CSV };
+  const success = ["real_run", "own_data_success"];
+  const sample = ["sample_run"];
+  const mcp = (args: unknown, name = "reconcile_vendor_statement") => ({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+  });
+
+  it.each([
+    ...Object.entries(DEMO_LEDGERS).map(([key, ledger]) => ({
+      label: key + " without demo flag", path: "/api/v1/reconcile",
+      body: { statementCsv: key === "tally" ? DEMO_INR_STATEMENT_CSV : DEMO_STATEMENT_CSV, ledgerCsv: ledger.csv },
+      expected: sample,
+    })),
+    { label: "custom lines", path: "/api/v1/reconcile", body: custom, expected: success },
+    { label: "header sample", path: "/api/v1/reconcile", body: custom, expected: sample, header: true },
+    { label: "zero amounts", path: "/api/v1/reconcile", body: { statementLines: [{ amountCents: 0 }] }, expected: [], status: 400 },
+    { label: "raw demo", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT }, expected: sample },
+    { label: "unbalanced extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT.replace("3,752.50", "3,000.00") }, expected: ["real_run"] },
+    { label: "valid extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_STATEMENT_CSV.replaceAll("00842", "00999") }, expected: success },
+    { label: "no extracted lines", path: "/api/v1/extract-statement", body: { rawText: "no transactions" }, expected: ["real_run"] },
+    { label: "demo MCP", path: "/mcp", body: mcp(demo), expected: ["mcp_call", ...sample] },
+    { label: "MCP error with HTTP 200", path: "/mcp", body: mcp({}), expected: ["mcp_call"] },
+    { label: "inline summary", path: "/mcp", body: mcp(custom, "summarize_discrepancies"), expected: ["mcp_call", ...success] },
+    { label: "inline dispute", path: "/api/v1/disputes", body: demo, expected: sample },
+  ])("$label", async (test) => {
+    const { env, ctx } = createMockWorkerEnv();
+    const stages: string[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (url === "https://ops.pistacks.com/v1/ingest") {
+        const event = JSON.parse(String(init?.body));
+        if (event.kind === "funnel") stages.push(event.stage);
+      }
+      return new Response();
+    });
+    try {
+      const headers = new Headers({ "x-ops-telemetry-test": "1", "Content-Type": "application/json" });
+      if ("header" in test && test.header) headers.set("X-PiStack-Sample", "1");
+      const response = await worker.fetch(new Request("https://clearrecon.test" + test.path, {
+        method: "POST", headers, body: JSON.stringify(test.body),
+      }), env, ctx);
+      expect(response.status).toBe("status" in test ? test.status : 200);
+      expect(stages).toEqual(test.expected);
     } finally {
       spy.mockRestore();
     }

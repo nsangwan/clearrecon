@@ -1018,6 +1018,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       let currentSessionId = null;
       let currentResult = null;
       let loadedPreset = null;
+      let extractedSampleCsv = null;
 
       const elVendor = document.getElementById('vendor-name-input');
       const elCurrency = document.getElementById('currency-select');
@@ -1321,11 +1322,14 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         runButtons.forEach(button => { button.disabled = true; });
         setStatus('Running 5-pass deterministic integer-cent matcher and verifying closing balance equation...', 'neutral');
         try {
+          const extractedSample = statementCsv === extractedSampleCsv &&
+            Object.values(boot.ledgers).some(ledger => ledger.csv === ledgerCsv);
           const resp = await fetch('/api/v1/reconcile', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
+              ...(extractedSample ? { 'X-PiStack-Sample': '1' } : {}),
             },
             body: JSON.stringify({
               vendorName: elVendor.value.trim() || 'Supplier',
@@ -1436,6 +1440,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             csvRows.push([l.date, l.reference, l.type, dr, cr, l.currency, desc].join(','));
           }
           elStmt.value = csvRows.join('\\n');
+          extractedSampleCsv = rawText === boot.demoRawStatementText ? elStmt.value : null;
           renderEntitlement(data.entitlement);
           rawDlg.close();
           setStatus(

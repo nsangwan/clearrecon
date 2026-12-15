@@ -8,7 +8,7 @@ import {
   type DisputePacket,
   type SupplierResponseNote,
 } from "./do/workspaceStore";
-import { DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS, DEMO_STATEMENT_CSV } from "./engine/demo";
+import { DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS, DEMO_STATEMENT_CSV, isSampleInput } from "./engine/demo";
 import { parseMoneyToCents } from "./engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "./engine/normalize";
 import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
@@ -48,14 +48,14 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { OPS_APP, emitOps, sanitizeOpsMessage } from "./opsTelemetry";
+import { OPS_APP, emitOps, emitRun, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, Authorization, Mcp-Session-Id",
+  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, X-PiStack-Sample, Authorization, Mcp-Session-Id",
 };
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -302,6 +302,7 @@ const router = {
       /\/+$/,
       ""
     );
+    const report = (event: OpsEventPayload) => emitOps(ctx, request, event);
     const workspaceId = sanitizeWorkspaceId(
       request.headers.get("X-Workspace-Id") || url.searchParams.get("workspaceId")
     );
@@ -369,7 +370,7 @@ const router = {
           return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));
         }
         if (method === "POST") {
-          const mcpOut = await handleClearReconMcpPost(request, env, (ev) => emitOps(ctx, request, ev));
+          const mcpOut = await handleClearReconMcpPost(request, env, report);
           if (mcpOut.body === null) {
             return new Response(null, { status: mcpOut.status, headers: CORS_HEADERS });
           }
@@ -528,7 +529,8 @@ const router = {
             ? await wsStub.recordAiUsage(workspaceId, extracted.tokensUsed)
             : budget.entitlement;
 
-        if (extracted.lines.length === 0 || !extracted.balanceEquationVerified) {
+        const verified = extracted.lines.length > 0 && extracted.balanceEquationVerified;
+        if (!verified) {
           emitOps(ctx, request, {
             app: OPS_APP,
             kind: "friction",
@@ -541,12 +543,9 @@ const router = {
           });
         }
 
-        return jsonResponse({
-          ok: true,
-          workspaceId,
-          extracted,
-          entitlement,
-        });
+        const response = jsonResponse({ ok: true, workspaceId, extracted, entitlement });
+        emitRun(report, request, pathname, isSampleInput({ statementRawText: body.rawText }), verified);
+        return response;
       }
 
       // =====================================================================
@@ -697,13 +696,6 @@ const router = {
           );
         }
 
-        emitOps(ctx, request, {
-          app: OPS_APP,
-          kind: "funnel",
-          stage: isBuiltInDemo ? "sample_run" : "real_run",
-          route: pathname,
-        });
-
         if (
           !rpcRes.result.balanceProof.isPennyExact ||
           (!isBuiltInDemo && (rpcRes.result.unmatched.length > 0 || warnings.length > 0))
@@ -723,7 +715,7 @@ const router = {
           });
         }
 
-        return jsonResponse({
+        const response = jsonResponse({
           ok: true,
           workspaceId,
           sessionId: rpcRes.sessionId,
@@ -731,6 +723,9 @@ const router = {
           entitlement: rpcRes.entitlement,
           vendorRules: rpcRes.vendorRules,
         });
+        // Sample headers affect analytics only, never workspace entitlements.
+        emitRun(report, request, pathname, isBuiltInDemo || isSampleInput(body), true);
+        return response;
       }
 
       // =====================================================================
@@ -802,12 +797,14 @@ const router = {
 
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         let directResult = body.result;
+        let reconciledInput = false;
 
         // Allow 1-call dispute creation directly from statementCsv + ledgerCsv as well as sessionId
         if (!directResult && !body.sessionId && body.statementCsv && body.ledgerCsv) {
           const ccy = (body.currency || "USD").toUpperCase();
           const sParsed = parseStatementCsv(body.statementCsv, ccy);
           const lParsed = parseLedgerCsv(body.ledgerCsv, undefined, ccy);
+          reconciledInput = sParsed.lines.length + lParsed.lines.length > 0;
           directResult = reconcileStatementVsLedger({
             vendorName: body.vendorName || "Supplier",
             currency: ccy,
@@ -855,12 +852,9 @@ const router = {
         await disputeStub.saveDisputePacket(packet);
 
         const shareUrl = `${publicBaseUrl}/dispute/${shareToken}`;
-        return jsonResponse({
-          ok: true,
-          shareToken,
-          shareUrl,
-          packet,
-        });
+        const response = jsonResponse({ ok: true, shareToken, shareUrl, packet });
+        if (reconciledInput) emitRun(report, request, pathname, isSampleInput(body), true);
+        return response;
       }
 
       const respondMatch = pathname.match(/^\/api\/v1\/disputes\/([a-zA-Z0-9_-]{6,80})\/respond$/);

@@ -15,7 +15,7 @@ export type OpsEventPayload =
   | {
       app: string;
       kind: "funnel";
-      stage: "pageview" | "sample_run" | "real_run" | "mcp_call" | "upgrade_click" | "checkout_paid";
+      stage: "pageview" | "sample_run" | "real_run" | "own_data_success" | "mcp_call" | "upgrade_click" | "checkout_paid";
       route: string;
       context?: string;
     }
@@ -265,4 +265,17 @@ export function emitOps(
       // Ignore synthetic test execution contexts
     }
   }
+}
+
+export function emitRun(
+  emit: (event: OpsEventPayload) => void,
+  request: Request,
+  route: string,
+  builtInSample: boolean,
+  succeeded: boolean
+): void {
+  const sample = builtInSample || request.headers.get("X-PiStack-Sample") === "1";
+  const event = { app: OPS_APP, kind: "funnel", route } as const;
+  emit({ ...event, stage: sample ? "sample_run" : "real_run" });
+  if (!sample && succeeded) emit({ ...event, stage: "own_data_success" });
 }

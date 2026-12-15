@@ -99,3 +99,24 @@ export const DEMO_LEDGERS = {
   qbo: { format: "QUICKBOOKS_ONLINE", csv: DEMO_QBO_LEDGER_CSV, label: "QuickBooks AP" },
   zoho: { format: "ZOHO_BOOKS", csv: DEMO_ZOHO_LEDGER_CSV, label: "Zoho Books" },
 };
+
+// A one-sided reconciliation can also consist entirely of sample data.
+export function isSampleInput(input: {
+  statementLines?: unknown;
+  ledgerLines?: unknown;
+  statementCsv?: unknown;
+  statementRawText?: unknown;
+  ledgerCsv?: unknown;
+}): boolean {
+  if (Array.isArray(input.statementLines) && input.statementLines.length) return false;
+  if (Array.isArray(input.ledgerLines) && input.ledgerLines.length) return false;
+  const normalize = (value: unknown) =>
+    typeof value === "string" ? value.trim().replaceAll("\r\n", "\n") : "";
+  const statement = normalize(input.statementCsv) || normalize(input.statementRawText);
+  const ledger = normalize(input.ledgerCsv);
+  if (!statement && !ledger) return false;
+  return (
+    (!statement || [DEMO_STATEMENT_CSV, DEMO_INR_STATEMENT_CSV, DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT].includes(statement)) &&
+    (!ledger || Object.values(DEMO_LEDGERS).some(({ csv }) => csv === ledger))
+  );
+}

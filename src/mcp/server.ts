@@ -6,7 +6,8 @@ import { parseMoneyToCents } from "../engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
 import { parseLedgerCsv, parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
-import { OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
+import { isSampleInput } from "../engine/demo";
+import { emitRun, OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
 import type {
   ApLedgerLine,
   CsvExportTarget,
@@ -678,6 +679,7 @@ export async function handleClearReconMcpPost(
         });
       }
       const output = { ...outcome.result, proUpgrade: proUpgrade(env) };
+      if (onOpsEvent) emitRun(onOpsEvent, request, "/mcp", isSampleInput(args), true);
       return {
         status: 200,
         body: {
@@ -694,6 +696,7 @@ export async function handleClearReconMcpPost(
 
     if (toolName === "summarize_discrepancies") {
       let reconResult: ReconciliationResult | undefined;
+      let reconciledInput = false;
       if (
         typeof args.reconciliationResult === "object" &&
         args.reconciliationResult !== null &&
@@ -717,6 +720,7 @@ export async function handleClearReconMcpPost(
           };
         }
         reconResult = outcome.result;
+        reconciledInput = true;
       }
 
       const summaryOut = buildDiscrepancySummary(
@@ -725,6 +729,7 @@ export async function handleClearReconMcpPost(
       );
 
       const output = { ...summaryOut, proUpgrade: proUpgrade(env) };
+      if (onOpsEvent && reconciledInput) emitRun(onOpsEvent, request, "/mcp", isSampleInput(args), true);
       return {
         status: 200,
         body: {
