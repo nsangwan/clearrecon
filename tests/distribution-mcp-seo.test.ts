@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
 import {
   CLEARRECON_CANONICAL_ORIGIN,
   CLEARRECON_INDEXNOW_KEY,
@@ -12,6 +13,7 @@ import {
   DEMO_XERO_LEDGER_CSV,
 } from "../src/engine/demo";
 import worker from "../src/index";
+import { resultUpgradeScript } from "../src/ui/resultUpgrade";
 import { createNodeSqliteStorage } from "./helpers/sqliteMock";
 
 function createTestEnv(polarCheckoutUrl = "https://buy.polar.sh/polar_cl_clearrecon_test") {
@@ -56,6 +58,85 @@ function extractJsonLd(html: string): any {
 }
 
 describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & IndexNow", () => {
+  it.each([
+    ["/vendor-statement-reconciliation-tool", "xero", "XERO"],
+    ["/zoho-books-vendor-reconciliation", "zoho", "ZOHO_BOOKS"],
+    ["/gst-ap-reconciliation-india", "tally", "TALLY"],
+  ])("preloads the diagnostic workbench at %s", async (path, preset, format) => {
+    const checkout = "https://buy.polar.sh/example";
+    const { env, ctx } = createTestEnv(checkout);
+    const url = CLEARRECON_CANONICAL_ORIGIN + path;
+    const res = await worker.fetch(new Request(url), env, ctx);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain(`rel="canonical" href="${url}"`);
+    expect(html).toContain(`href="${checkout}" data-upgrade-cta="post-recon-result"`);
+    expect(html).toContain('id="result-pro" hidden');
+    expect(html).toContain("75,000 monthly Workers AI");
+    const boot = JSON.parse(html.match(/id="clearrecon-bootstrap" type="application\/json">(.*?)<\/script>/)![1]);
+    expect(boot.preset).toBe(preset);
+    expect(boot.ledgers[preset].format).toBe(format);
+    expect(CLEARRECON_SITEMAP_ENTRIES.find(e => e.path === path)?.lastmod).toBe("2026-12-15");
+    const llms = await worker.fetch(new Request(CLEARRECON_CANONICAL_ORIGIN + "/llms.txt"), env, ctx);
+    expect(await llms.text()).toContain(url);
+  });
+
+  it("sends a single post-run upgrade beacon and stops the document click handler", async () => {
+    const stopPropagation = vi.fn();
+    const sendBeacon = vi.fn().mockReturnValue(true);
+    const fetch = vi.fn();
+    const addEventListener = vi.fn();
+    const panel = { querySelector: () => ({ addEventListener }) };
+    runInNewContext(resultUpgradeScript, {
+      document: { getElementById: () => panel }, navigator: { sendBeacon },
+      location: { pathname: "/" }, Blob, fetch,
+    });
+    expect(addEventListener).toHaveBeenCalledTimes(1);
+    addEventListener.mock.calls[0][1]({
+      stopPropagation, currentTarget: { dataset: { upgradeCta: "post-recon-result" } },
+    });
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    expect(sendBeacon).toHaveBeenCalledOnce();
+    const [url, payload] = sendBeacon.mock.calls[0];
+    expect(url).toBe("https://ops.preps.in/v1/beacon");
+    expect(JSON.parse(await payload.text())).toMatchObject({
+      app: "clearrecon", stage: "upgrade_click", context: "post-recon-result",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("blocks blank extraction and blank or header-only reconciliation before fetch", async () => {
+    const { env, ctx } = createTestEnv();
+    const html = await (await worker.fetch(new Request("https://clearrecon.test/"), env, ctx)).text();
+    const fetch = vi.fn();
+    const elements: Record<string, ReturnType<typeof makeElement>> = {};
+    function makeElement() {
+      return {
+        value: "  ", textContent: "", setAttribute() {}, removeAttribute() {},
+        click: async () => {},
+        addEventListener(type: string, handler: () => Promise<void>) {
+          if (type === "click") this.click = handler;
+        },
+        querySelector: () => makeElement(),
+      };
+    }
+    const getElementById = (id: string) => elements[id] ??= makeElement();
+    getElementById("clearrecon-bootstrap").textContent = "{}";
+    runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
+      document: { getElementById, querySelectorAll: () => [], addEventListener() {} },
+      window: {}, HTMLDialogElement: class {}, localStorage: { getItem: () => "test" },
+      location: { search: "" }, URLSearchParams, fetch,
+    });
+    await elements["btn-run-reconcile"].click();
+    expect(elements["status-banner"].textContent).toContain("one-click sample");
+    elements["statement-csv-input"].value = DEMO_STATEMENT_CSV;
+    elements["ledger-csv-input"].value = "Date,Amount\n  ";
+    await elements["btn-run-reconcile"].click();
+    await elements["btn-run-extract"].click();
+    expect(elements["extract-feedback"].textContent).toContain("one-click sample");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("renders all high-intent ERP SEO pages (/tally-*, /xero-*, /quickbooks-*, /google-sheets-addon, /pricing) with SoftwareApplication + FAQPage JSON-LD, canonicals & Polar CTAs", async () => {
     const polarUrl = "https://buy.polar.sh/polar_cl_clearrecon_live_test";
     const { env, ctx } = createTestEnv(polarUrl);
@@ -232,6 +313,13 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       const rpc = (await callRes.json()) as any;
       expect(rpc.result.isError).toBe(false);
       const recon = rpc.result.structuredContent;
+      expect(JSON.parse(rpc.result.content[0].text)).toEqual(recon);
+      expect(recon.proUpgrade).toMatchObject({
+        plan: "ClearRecon Pro ($49/mo)",
+        checkoutUrl: "https://buy.polar.sh/polar_cl_clearrecon_test",
+        mcpEndpoint: "https://clearrecon.preps.in/mcp",
+        deliverables: expect.arrayContaining([expect.stringContaining("75,000")]),
+      });
       expect(recon.detectedLedgerFormat).toBe(erpCase.format);
       expect(recon.balanceProof.isPennyExact).toBe(true);
       expect(recon.balanceProof.unexplainedDiffCents).toBe(0);
@@ -272,6 +360,8 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     const sumJson = (await sumRes.json()) as any;
     expect(sumJson.result.isError).toBe(false);
     const summary = sumJson.result.structuredContent;
+    expect(JSON.parse(sumJson.result.content[0].text)).toEqual(summary);
+    expect(summary.proUpgrade.checkoutUrl).toBe("https://buy.polar.sh/polar_cl_clearrecon_test");
     expect(summary.isPennyExact).toBe(true);
     expect(summary.actionBuckets.missingInvoicesToRequestPdf).toHaveLength(2);
     expect(summary.actionBuckets.duplicateChargesToReject).toHaveLength(1);

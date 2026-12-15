@@ -1,3 +1,4 @@
+import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
 import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl } from "../distribution";
 import {
   DEMO_QBO_LEDGER_CSV,
@@ -426,6 +427,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
 
 function buildSampleRunnerScript(buttonId: string, outputId: string, ledgerCsv: string, presetName: string): string {
   return `
+    ${resultUpgradeScript}
     const STMT_CSV = ${safeJsonScript(DEMO_STATEMENT_CSV)};
     const LEDGER_CSV = ${safeJsonScript(ledgerCsv)};
     const btn = document.getElementById(${JSON.stringify(buttonId)});
@@ -455,6 +457,7 @@ function buildSampleRunnerScript(buttonId: string, outputId: string, ledgerCsv: 
           return;
         }
         const r = data.result;
+        showResultUpgrade(r);
         out.innerHTML = "<strong>Penny-Exact Balance Proof Verified (" + r.detectedLedgerFormat + "):</strong> " +
           "Matched <strong>" + r.summary.matchedGroupsCount + "</strong> groups across Passes 1–4, isolated <strong>" +
           r.summary.missingInLedgerCount + "</strong> missing invoices, <strong>" +
@@ -480,7 +483,7 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
     <article class="doc-card">
       <span class="pill">TallyPrime Sundry Creditor Dr/Cr Auto-Polarity · Indian Lakh &amp; Multi-Currency Support</span>
       <h1>TallyPrime Party Ledger vs Supplier Statement 5-Pass Penny-Exact Reconciler</h1>
-      <p class="lead">Stop manually ticking TallyPrime <code>Purchase (Cr)</code>, <code>Debit Note (Dr)</code>, and <code>Payment (Dr)</code> rows against vendor Excel or PDF statements in VLOOKUP sheets. Paste your Tally Sundry Creditor Ledger Vouchers CSV alongside your supplier's statement: ClearRecon normalizes <code>Cr</code>/<code>Dr</code> polarity and Indian lakh separators (<code>₹1,23,456.78</code>) into exact integer paise/cents and proves every rupee or dollar of closing difference.</p>
+      <p class="lead">Match TallyPrime purchases (Cr) and payments (Dr) to supplier invoices and receipts, down to the paise. ClearRecon gives AP teams a 5-pass, penny-exact closing balance proof and a shareable supplier dispute packet at <code>/dispute/:token</code>.</p>
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=tally">
@@ -498,6 +501,7 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
       </div>
 
       <div id="tally-sample-output" class="live-recon-box" hidden aria-live="polite"></div>
+      ${renderResultUpgrade(env)}
 
       <h2>Why Spreadsheets Miss Tally Sundry Creditor Discrepancies</h2>
       <div class="grid-3">
@@ -567,7 +571,7 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
     <article class="doc-card">
       <span class="pill">Xero ACCPAY / ACCPAYCREDIT / ACCPAYPAYMENT Auto-Detector + Dispute Packet Builder</span>
       <h1>Xero Accounts Payable Supplier Statement Auto-Matcher &amp; Dispute Packet Builder</h1>
-      <p class="lead">Xero reconciles your bank feed automatically, yet month-end supplier statements still arrive as unstructured PDFs and CSVs containing unentered bills, duplicate supplier charges, unapplied credit notes, and short-paid SWIFT wire fees. Drop your Xero Payable export and supplier statement into ClearRecon to bridge the exact closing balance gap in 5 seconds.</p>
+      <p class="lead">Compare Xero ACCPAY bills and payments with a vendor statement to find missing invoices and unapplied credits. ClearRecon gives AP teams a 5-pass, penny-exact closing balance proof and a shareable supplier dispute packet at <code>/dispute/:token</code>.</p>
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=xero">
@@ -585,6 +589,7 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
       </div>
 
       <div id="xero-sample-output" class="live-recon-box" hidden aria-live="polite"></div>
+      ${renderResultUpgrade(env)}
 
       <h2>Built Specifically for Xero Month-End AP Workflows</h2>
       <div class="grid-3">
@@ -646,7 +651,7 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
     <article class="doc-card">
       <span class="pill">QuickBooks Online Bill / Vendor Credit / Bill Payment Auto-Matcher</span>
       <h1>QuickBooks Online Vendor Statement Reconciliation &amp; Missing Invoice Finder</h1>
-      <p class="lead">QuickBooks Online reconciles bank and credit card accounts, but has no built-in automated matcher for vendor statements against your QBO Accounts Payable aging and transaction history. Export your QBO Vendor Transaction List CSV, paste the vendor's PDF or CSV statement, and let ClearRecon isolate every missing bill, unapplied vendor credit, and check-in-transit to the penny.</p>
+      <p class="lead">Match the QuickBooks Online Vendor Transaction List to your supplier statement and isolate outstanding checks and duplicate bills. ClearRecon gives AP teams a 5-pass, penny-exact closing balance proof and a shareable supplier dispute packet at <code>/dispute/:token</code>.</p>
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=qbo">
@@ -664,6 +669,7 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
       </div>
 
       <div id="qbo-sample-output" class="live-recon-box" hidden aria-live="polite"></div>
+      ${renderResultUpgrade(env)}
 
       <h2>How ClearRecon Accelerates QuickBooks Online Month-End Close</h2>
       <div class="grid-3">
@@ -725,7 +731,7 @@ export function renderGoogleSheetsAddonSeoPage(env: Env, publicBaseUrl: string):
     <article class="doc-card">
       <span class="pill">Zero-Drive-Access Security (spreadsheets.currentonly) · Sidebar + REST + MCP</span>
       <h1>ClearRecon for Google Sheets — 0-Install AP Sidebar &amp; API Workflow Guide</h1>
-      <p class="lead">Many accounting firms, fractional CFOs, and multi-entity AP teams stage monthly Xero, QuickBooks, TallyPrime, and Zoho Books vendor exports inside Google Sheets closing workbooks. ClearRecon gives your team two frictionless ways to reconcile directly from Google Sheets: a drop-in Apps Script Sidebar that color-codes matched rows in place, or a zero-install copy-paste / Apps Script REST workflow.</p>
+      <p class="lead">Run reconciliation from your Google Sheets sidebar or paste both exports into the workbench. ClearRecon gives AP teams a 5-pass, penny-exact closing balance proof and a shareable supplier dispute packet at <code>/dispute/:token</code>.</p>
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=xero">

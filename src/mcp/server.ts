@@ -1,3 +1,4 @@
+import { proUpgrade } from "../pro";
 import { extractStatementDeterministic } from "../ai/extractor";
 import { formatCents } from "../engine/money";
 import { parseMoneyToCents } from "../engine/money";
@@ -527,6 +528,7 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
 
 export async function handleClearReconMcpPost(
   request: Request,
+  env: Env,
   onOpsEvent?: (event: OpsEventPayload) => void
 ): Promise<{
   status: number;
@@ -660,14 +662,15 @@ export async function handleClearReconMcpPost(
           ),
         });
       }
+      const output = { ...outcome.result, proUpgrade: proUpgrade(env) };
       return {
         status: 200,
         body: {
           jsonrpc: "2.0",
           id: rpcId,
           result: {
-            content: [{ type: "text", text: JSON.stringify(outcome.result, null, 2) }],
-            structuredContent: outcome.result,
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
             isError: false,
           },
         },
@@ -706,14 +709,15 @@ export async function handleClearReconMcpPost(
         typeof args.exportFormat === "string" ? args.exportFormat : undefined
       );
 
+      const output = { ...summaryOut, proUpgrade: proUpgrade(env) };
       return {
         status: 200,
         body: {
           jsonrpc: "2.0",
           id: rpcId,
           result: {
-            content: [{ type: "text", text: JSON.stringify(summaryOut, null, 2) }],
-            structuredContent: summaryOut,
+            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
             isError: false,
           },
         },

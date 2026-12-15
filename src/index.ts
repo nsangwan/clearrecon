@@ -7,7 +7,7 @@ import {
   type DisputePacket,
   type SupplierResponseNote,
 } from "./do/workspaceStore";
-import { DEMO_STATEMENT_CSV } from "./engine/demo";
+import { DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS, DEMO_STATEMENT_CSV } from "./engine/demo";
 import { parseMoneyToCents } from "./engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "./engine/normalize";
 import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
@@ -23,6 +23,7 @@ import type {
 import {
   CLEARRECON_INDEXNOW_KEY,
   buildClearReconMcpManifest,
+  DIAGNOSTICS,
   renderLlmsTxt,
   renderRobotsTxt,
   renderSitemapXml,
@@ -311,8 +312,9 @@ export default {
       // =====================================================================
       // HTML PAGES: /, SEO ERP Pages, /pricing, /sheets-addon, /privacy, /terms, /support, /dispute/:token
       // =====================================================================
-      if (method === "GET" && pathname === "/") {
-        return htmlResponse(renderWorkbenchHtml(publicBaseUrl));
+      const diagnostic = DIAGNOSTICS.find((entry) => entry.path === pathname);
+      if (method === "GET" && (pathname === "/" || diagnostic)) {
+        return htmlResponse(renderWorkbenchHtml(env, publicBaseUrl, diagnostic));
       }
       if (method === "GET" && pathname === "/tally-vendor-reconciliation") {
         return htmlResponse(renderTallyReconciliationPage(env, publicBaseUrl));
@@ -350,7 +352,7 @@ export default {
           return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));
         }
         if (method === "POST") {
-          const mcpOut = await handleClearReconMcpPost(request, (ev) => emitOps(ctx, request, ev));
+          const mcpOut = await handleClearReconMcpPost(request, env, (ev) => emitOps(ctx, request, ev));
           if (mcpOut.body === null) {
             return new Response(null, { status: mcpOut.status, headers: CORS_HEADERS });
           }
@@ -444,12 +446,6 @@ export default {
       // POST /api/v1/extract-statement (Unstructured PDF / OCR / Email Text)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/extract-statement") {
-        emitOps(ctx, request, {
-          app: OPS_APP,
-          kind: "funnel",
-          stage: "real_run",
-          route: pathname,
-        });
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           rawText?: string;
@@ -514,12 +510,6 @@ export default {
       // POST /api/v1/reconcile (5-Pass Deterministic Matcher + DO Persistence)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/reconcile") {
-        emitOps(ctx, request, {
-          app: OPS_APP,
-          kind: "funnel",
-          stage: "real_run",
-          route: pathname,
-        });
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           vendorName?: string;
@@ -627,9 +617,12 @@ export default {
           ledgerLines.find((l) => l.vendorName)?.vendorName ||
           "Supplier";
         const isBuiltInDemo =
-          Boolean(body.isDemo) &&
+          body.isDemo === true &&
+          !body.statementLines?.length && !body.ledgerLines?.length &&
+          typeof body.ledgerCsv === "string" &&
+          Object.values(DEMO_LEDGERS).some(({ csv }) => csv === body.ledgerCsv?.trim()) &&
           typeof body.statementCsv === "string" &&
-          body.statementCsv.trim() === DEMO_STATEMENT_CSV.trim();
+          body.statementCsv.trim() === (currency === "INR" ? DEMO_INR_STATEMENT_CSV : DEMO_STATEMENT_CSV);
 
         const fingerprint = await computeStatementFingerprint(vendorName, statementLines);
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
@@ -660,6 +653,13 @@ export default {
             402
           );
         }
+
+        emitOps(ctx, request, {
+          app: OPS_APP,
+          kind: "funnel",
+          stage: isBuiltInDemo ? "sample_run" : "real_run",
+          route: pathname,
+        });
 
         if (
           !rpcRes.result.balanceProof.isPennyExact ||

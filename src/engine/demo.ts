@@ -79,3 +79,23 @@ Opening Balance: $0.00
 28 Nov 2026   INV-00918   Invoice        Saturday Bonded Warehouse Handling            $310.00 DR
 
 Closing Balance Due: $3,752.50`;
+
+export const DEMO_ZOHO_LEDGER_CSV = `Bill Date,Bill Number,Entity Type,Vendor Name,BCY Total,Currency
+2026-11-03,842,Bill,DHL Express Global,1250.00,USD
+2026-11-06,INV-00851,Bill,DHL Express Global,680.00,USD
+2026-11-08,INV-00854,Bill,DHL Express Global,450.00,USD
+2026-11-11,WIRE-8820,Payment,DHL Express Global,-1130.00,USD
+2026-11-14,INV-00870,Bill,DHL Express Global,1500.00,USD
+2026-11-17,PMT-9904,Payment,DHL Express Global,-1500.00,USD
+2026-11-23,INV-00819,Bill,DHL Express Global,640.00,USD
+2026-11-29,ACH-1130,Payment,DHL Express Global,-720.00,USD`;
+
+export const DEMO_INR_STATEMENT_CSV = DEMO_STATEMENT_CSV.replaceAll(",USD,", ",INR,")
+  .replace("$12.50", "₹12.50");
+
+export const DEMO_LEDGERS = {
+  tally: { format: "TALLY", csv: DEMO_TALLY_LEDGER_CSV, label: "TallyPrime Dr/Cr" },
+  xero: { format: "XERO", csv: DEMO_XERO_LEDGER_CSV, label: "Xero ACCPAY" },
+  qbo: { format: "QUICKBOOKS_ONLINE", csv: DEMO_QBO_LEDGER_CSV, label: "QuickBooks AP" },
+  zoho: { format: "ZOHO_BOOKS", csv: DEMO_ZOHO_LEDGER_CSV, label: "Zoho Books" },
+};

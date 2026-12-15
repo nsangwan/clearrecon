@@ -1,18 +1,29 @@
 import { CLEARRECON_MCP_PROTOCOL_VERSION, CLEARRECON_MCP_TOOLS } from "./mcp/server";
 
-export const CLEARRECON_CANONICAL_ORIGIN = "https://clearrecon.preps.in";
+import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl } from "./pro";
+export { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl };
 export const CLEARRECON_INDEXNOW_KEY = "c1ea44ec0a2027a95f3d8b1e604c2a7f";
 
-export function getPolarCheckoutUrl(
-  env: Env,
-  publicBaseUrl = CLEARRECON_CANONICAL_ORIGIN
-): string {
-  const raw = Reflect.get(env, "POLAR_CHECKOUT_URL");
-  if (typeof raw === "string" && raw.trim().startsWith("http")) {
-    return raw.trim();
-  }
-  return `${publicBaseUrl.replace(/\/+$/, "")}/pricing#upgrade-pro`;
-}
+export const DIAGNOSTICS = [
+  {
+    path: "/vendor-statement-reconciliation-tool",
+    title: "Free vendor statement reconciliation tool",
+    description: "Match a supplier statement to your AP ledger in five passes. Review the Xero sample to see how two payments of $680 and $450 settle one $1,130 remittance.",
+    preset: "xero",
+  },
+  {
+    path: "/zoho-books-vendor-reconciliation",
+    title: "Zoho Books vendor reconciliation and dispute packets",
+    description: "Compare supplier invoices with Bill Number, Bill Date and BCY Total from Zoho Books. Check missing bills and unapplied credits before sending a dispute packet.",
+    preset: "zoho",
+  },
+  {
+    path: "/gst-ap-reconciliation-india",
+    title: "GST and AP reconciliation for TallyPrime vendor ledgers in India",
+    description: "Compare GST-inclusive invoice totals with TallyPrime creditor vouchers. Check purchases in Credit and payments in Debit against the supplier’s Dr/Cr statement. This checks balances only and does not verify GST filings.",
+    preset: "tally",
+  },
+] as const;
 
 export interface SitemapEntry {
   path: string;
@@ -23,6 +34,9 @@ export interface SitemapEntry {
 
 export const CLEARRECON_SITEMAP_ENTRIES: ReadonlyArray<SitemapEntry> = [
   { path: "/", changefreq: "daily", priority: "1.0", lastmod: "2026-12-13" },
+  ...DIAGNOSTICS.map(({ path }) => ({
+    path, changefreq: "weekly" as const, priority: "0.95", lastmod: "2026-12-15",
+  })),
   { path: "/tally-vendor-reconciliation", changefreq: "weekly", priority: "0.95", lastmod: "2026-12-13" },
   { path: "/xero-supplier-statement-reconciliation", changefreq: "weekly", priority: "0.95", lastmod: "2026-12-13" },
   { path: "/quickbooks-ap-reconciliation", changefreq: "weekly", priority: "0.95", lastmod: "2026-12-13" },
@@ -172,6 +186,7 @@ export function renderLlmsTxt(env: Env): string {
 
 - [Live 5-Pass AP Reconciliation Workbench](${origin}/): Paste supplier statement CSV/PDF text and ERP ledger export for instant balance proof.
 - [TallyPrime Vendor & Sundry Creditor Reconciliation](${origin}/tally-vendor-reconciliation): Auto-parses Tally \`Purchase (Cr)\`, \`Debit Note (Dr)\`, and \`Payment (Dr)\` vouchers against vendor statements.
+${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${path}) — ${description}`).join("\n")}
 - [Xero Supplier Statement Reconciliation](${origin}/xero-supplier-statement-reconciliation): Matches Xero \`*ContactName\`, \`ACCPAY\`, \`ACCPAYCREDIT\`, and \`ACCPAYPAYMENT\` exports and generates 1-click vendor dispute packets.
 - [QuickBooks Online AP Statement Reconciliation](${origin}/quickbooks-ap-reconciliation): Reconciles QBO \`Bill\`, \`Vendor Credit\`, and \`Bill Payment (Check)\` CSVs and exports missing bills.
 - [ClearRecon for Google Sheets Add-on Guide](${origin}/google-sheets-addon): Least-privilege (\`spreadsheets.currentonly\`) sidebar workflow for bookkeepers and CA firms.

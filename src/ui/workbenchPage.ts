@@ -1,28 +1,31 @@
-import { CLEARRECON_CANONICAL_ORIGIN } from "../distribution";
+import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
+import { CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
 import {
   DEMO_CURRENCY,
   DEMO_CUTOFF_DATE,
-  DEMO_QBO_LEDGER_CSV,
+  DEMO_INR_STATEMENT_CSV,
+  DEMO_LEDGERS,
   DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT,
   DEMO_STATEMENT_CSV,
-  DEMO_TALLY_LEDGER_CSV,
   DEMO_VENDOR_NAME,
-  DEMO_XERO_LEDGER_CSV,
 } from "../engine/demo";
 
 function escapeHtmlJson(obj: unknown): string {
   return JSON.stringify(obj).replace(/</g, "\\u003c");
 }
 
-export function renderWorkbenchHtml(publicBaseUrl: string): string {
+export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: typeof DIAGNOSTICS[number]): string {
+  const title = page?.title ?? "Prove the closing balance on every vendor statement";
+  const description = page?.description ?? "Find missing bills, duplicate charges and payments in transit before you close the month.";
+  const canonical = CLEARRECON_CANONICAL_ORIGIN + (page?.path ?? "/");
   const bootstrapData = escapeHtmlJson({
+    ledgers: DEMO_LEDGERS,
+    preset: page?.preset,
     demoVendorName: DEMO_VENDOR_NAME,
     demoCurrency: DEMO_CURRENCY,
     demoCutoffDate: DEMO_CUTOFF_DATE,
     demoStatementCsv: DEMO_STATEMENT_CSV,
-    demoLedgerCsv: DEMO_XERO_LEDGER_CSV,
-    demoTallyLedgerCsv: DEMO_TALLY_LEDGER_CSV,
-    demoQboLedgerCsv: DEMO_QBO_LEDGER_CSV,
+    tallyStatementCsv: page?.preset === "tally" ? DEMO_INR_STATEMENT_CSV : undefined,
     demoRawStatementText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT,
     publicBaseUrl,
   });
@@ -32,14 +35,14 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ClearRecon — Deterministic Penny-Exact Supplier Statement &amp; AP Reconciliation Workbench</title>
-  <meta name="description" content="Reconcile messy supplier PDF, email, and CSV statements against Xero, QuickBooks Online, Tally, Zoho Books, and Google Sheets ledgers with 100% deterministic integer-cent balance proof.">
-  <link rel="canonical" href="${CLEARRECON_CANONICAL_ORIGIN}/">
+  <title>${title} | ClearRecon</title>
+  <meta name="description" content="${description}">
+  <link rel="canonical" href="${canonical}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="ClearRecon">
-  <meta property="og:title" content="ClearRecon — 5-Pass Deterministic Supplier Statement &amp; AP Reconciliation">
-  <meta property="og:description" content="Reconcile supplier statements against TallyPrime, Xero, QuickBooks Online, and Google Sheets to $0.00 unexplained drift.">
-  <meta property="og:url" content="${CLEARRECON_CANONICAL_ORIGIN}/">
+  <meta property="og:title" content="${title} | ClearRecon">
+  <meta property="og:description" content="${description}">
+  <meta property="og:url" content="${canonical}">
   <style>
     :root {
       --bg: #f6f8fb;
@@ -169,6 +172,8 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
       gap: 1rem;
       box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
     }
+    .samples { width:100%; display:flex; flex-wrap:wrap; gap:.6rem; }
+    .samples .btn { flex:auto; justify-content:center; }
     .hero-copy h1 {
       margin: 0 0 0.25rem;
       font-size: 1.32rem;
@@ -179,7 +184,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
       margin: 0;
       color: var(--ink-muted);
       font-size: 0.92rem;
-      max-inline-size: 72ch;
+      max-inline-size: 100ch;
     }
 
     .btn {
@@ -672,13 +677,14 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
   <main>
     <section class="hero-bar" aria-labelledby="workbench-heading">
       <div class="hero-copy">
-        <h1 id="workbench-heading">Reconcile messy supplier statements against Xero, QuickBooks, Tally, Zoho &amp; Sheets to the exact cent</h1>
-        <p>5-pass integer-cent matching finds missing vendor bills, duplicate charges, wire-fee deductions, transposed invoice typos, and split payments — backed by learned vendor rules and one-click shareable supplier dispute packets ($49/mo flat vs Lightyear £130–£279/mo).</p>
+        <h1 id="workbench-heading">${title}</h1>
+        <p>${description}</p>
+        <p>AP teams and accountants get a penny-exact closing balance proof in 5 passes. Match vendor statements to TallyPrime, Xero, QuickBooks or Zoho Books ledgers and share a dispute packet at <code>/dispute/:token</code>.</p>
       </div>
-      <div>
-        <button type="button" id="btn-load-demo" class="btn btn-emerald">
-          Load messy DHL statement vs Xero demo — fills both panes and proves the $2,582.50 gap in one click
-        </button>
+      <div class="samples" aria-label="One-click examples" role="group">
+        ${Object.entries(DEMO_LEDGERS).map(([key, ledger]) =>
+          `<button type="button" class="btn btn-emerald" data-preset="${key}">Run ${ledger.label} Sample${key === "tally" ? " (5 discrepancies)" : ""}</button>`
+        ).join("")}
       </div>
     </section>
 
@@ -774,7 +780,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
     </section>
 
     <div id="status-banner" class="status-banner" role="status">
-      Ready to reconcile: click “Load messy DHL statement vs Xero demo” above or paste your own vendor statement and AP ledger CSVs to verify every cent.
+      Paste both exports or pick a one-click sample above. Samples are free.
     </div>
 
     <section id="proof-section" class="proof-card" hidden aria-labelledby="proof-heading">
@@ -792,6 +798,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
       </div>
       <div class="kpi-grid" id="kpi-grid"></div>
       <div class="equation-strip" id="equation-strip"></div>
+      ${renderResultUpgrade(env)}
     </section>
 
     <section class="tabs-shell" aria-label="Reconciliation findings and AI exception co-pilot">
@@ -907,7 +914,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
       <div id="extract-feedback" class="status-banner" hidden></div>
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.65rem;">
         <button type="button" id="btn-fill-raw-demo" class="btn">
-          Fill sample DHL PDF text — loads 11 raw statement lines with $3,752.50 closing total
+          Run sample DHL PDF extraction
         </button>
         <div style="display:flex; flex-wrap:wrap; gap:0.55rem;">
           <form method="dialog" style="margin:0;">
@@ -959,6 +966,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
       <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
       <a href="/google-sheets-addon">Google Sheets Add-on</a>
       <a href="/pricing">Pricing</a>
+      ${DIAGNOSTICS.map(page => `<a href="${page.path}">${page.title}</a>`).join("")}
       <a href="/llms.txt">llms.txt</a>
       <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
@@ -969,6 +977,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
   <script id="clearrecon-bootstrap" type="application/json">${bootstrapData}</script>
   <script>
     (() => {
+      ${resultUpgradeScript}
       const boot = JSON.parse(document.getElementById('clearrecon-bootstrap').textContent);
 
       // Workspace identity persisted in localStorage so free 1st statement + learned vendor rules stick
@@ -983,7 +992,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
 
       let currentSessionId = null;
       let currentResult = null;
-      let isDemoLoaded = false;
+      let loadedPreset = null;
 
       const elVendor = document.getElementById('vendor-name-input');
       const elCurrency = document.getElementById('currency-select');
@@ -1168,6 +1177,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
 
       function renderReconciliation(result) {
         currentResult = result;
+        showResultUpgrade(result);
         btnDispute.disabled = false;
         btnExport.disabled = false;
         elFormatBadge.textContent = 'Detected format: ' + result.detectedLedgerFormat;
@@ -1274,14 +1284,16 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
         }
       }
 
-      async function executeReconciliation(demoFlag = false) {
+      async function executeReconciliation() {
         const statementCsv = elStmt.value.trim();
         const ledgerCsv = elLedger.value.trim();
-        if (!statementCsv || !ledgerCsv) {
-          setStatus('Both panes need data before reconciling: paste your Supplier Statement CSV on the left and your AP Ledger export on the right, or click the green DHL vs Xero demo button above.', 'error');
+        if (![statementCsv, ledgerCsv].every(csv => csv.split('\\n').filter(line => line.trim()).length >= 2)) {
+          setStatus('Paste a header and at least one transaction in each pane, or pick a one-click sample above to fill both and run.', 'error');
           return;
         }
 
+        const runButtons = document.querySelectorAll('[data-preset], #btn-run-reconcile');
+        runButtons.forEach(button => { button.disabled = true; });
         setStatus('Running 5-pass deterministic integer-cent matcher and verifying closing balance equation...', 'neutral');
         try {
           const resp = await fetch('/api/v1/reconcile', {
@@ -1298,7 +1310,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
               statementCsv,
               ledgerCsv,
               sessionId: currentSessionId || undefined,
-              isDemo: demoFlag,
+              isDemo: statementCsv === loadedPreset?.statementCsv && ledgerCsv === loadedPreset.ledgerCsv,
             }),
           });
 
@@ -1313,33 +1325,37 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
           renderEntitlement(data.entitlement);
           renderVendorRules(data.vendorRules);
           renderReconciliation(data.result);
-          setStatus(
-            'Penny-exact reconciliation verified: matched ' + data.result.summary.matchedGroupsCount +
-            ' transaction group(s) and isolated ' + data.result.unmatched.length +
-            ' exception(s) with $0.00 unexplained balance drift.',
-            'ok'
-          );
+          setStatus(data.result.summary.matchedGroupsCount + ' groups matched · ' +
+            data.result.unmatched.length + ' discrepancies · ' + document.getElementById('proof-badge').textContent,
+            data.result.balanceProof.isPennyExact ? 'ok' : 'error');
+          elStatus.scrollIntoView({ block: 'start' });
         } catch (err) {
           setStatus('Network error while calling reconciliation engine: ' + (err && err.message ? err.message : String(err)), 'error');
+        } finally {
+          runButtons.forEach(button => { button.disabled = false; });
         }
       }
 
-      document.getElementById('btn-load-demo').addEventListener('click', () => {
+      function loadPreset(name, run) {
+        if (!Object.hasOwn(boot.ledgers, name)) return;
+        const ledger = boot.ledgers[name];
         elVendor.value = boot.demoVendorName;
-        elCurrency.value = boot.demoCurrency;
+        const inRupees = name === 'tally' && Boolean(boot.tallyStatementCsv);
+        elCurrency.value = inRupees ? 'INR' : boot.demoCurrency;
         elCutoff.value = boot.demoCutoffDate;
-        elFormat.value = 'AUTO';
-        elStmt.value = boot.demoStatementCsv;
-        elLedger.value = boot.demoLedgerCsv;
-        isDemoLoaded = true;
+        elFormat.value = ledger.format;
+        elStmt.value = inRupees ? boot.tallyStatementCsv : boot.demoStatementCsv;
+        elLedger.value = ledger.csv;
+        loadedPreset = { statementCsv: elStmt.value, ledgerCsv: elLedger.value };
         currentSessionId = null;
-        executeReconciliation(true);
-      });
+        if (run) executeReconciliation();
+        else setStatus(ledger.label + ' sample loaded. Run reconciliation to check the closing balance.');
+      }
 
-      document.getElementById('btn-run-reconcile').addEventListener('click', () => {
-        const stillDemo = isDemoLoaded && elStmt.value.trim() === boot.demoStatementCsv.trim();
-        executeReconciliation(stillDemo);
+      document.querySelectorAll('[data-preset]').forEach(button => {
+        button.addEventListener('click', () => loadPreset(button.dataset.preset, true));
       });
+      document.getElementById('btn-run-reconcile').addEventListener('click', executeReconciliation);
 
       // Raw Unstructured Statement Extractor Modal
       const rawDlg = document.getElementById('raw-extract-dialog');
@@ -1348,6 +1364,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
 
       document.getElementById('btn-fill-raw-demo').addEventListener('click', () => {
         rawTextarea.value = boot.demoRawStatementText;
+        document.getElementById('btn-run-extract').click();
       });
 
       document.getElementById('btn-run-extract').addEventListener('click', async () => {
@@ -1355,7 +1372,7 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
         if (!rawText) {
           extractFeedback.hidden = false;
           extractFeedback.setAttribute('data-tone', 'error');
-          extractFeedback.textContent = 'Paste raw vendor PDF text or click “Fill sample DHL PDF text” first so ClearRecon has statement lines to extract.';
+          extractFeedback.textContent = 'Paste statement text or choose “Run sample DHL PDF extraction” for a one-click sample.';
           return;
         }
         extractFeedback.hidden = false;
@@ -1537,28 +1554,10 @@ export function renderWorkbenchHtml(publicBaseUrl: string): string {
         });
       }
 
-      // Auto-load ERP sample preset when arriving from ?preset=tally|xero|qbo|demo
-      const urlParams = new URLSearchParams(window.location.search);
-      const preset = (urlParams.get('preset') || (urlParams.get('demo') ? 'xero' : '')).toLowerCase();
-      if (preset === 'tally' || preset === 'xero' || preset === 'qbo' || preset === 'demo') {
-        elVendor.value = boot.demoVendorName;
-        elCurrency.value = boot.demoCurrency;
-        elCutoff.value = boot.demoCutoffDate;
-        elStmt.value = boot.demoStatementCsv;
-        if (preset === 'tally') {
-          elFormat.value = 'TALLY';
-          elLedger.value = boot.demoTallyLedgerCsv;
-        } else if (preset === 'qbo') {
-          elFormat.value = 'QUICKBOOKS_ONLINE';
-          elLedger.value = boot.demoQboLedgerCsv;
-        } else {
-          elFormat.value = 'AUTO';
-          elLedger.value = boot.demoLedgerCsv;
-        }
-        isDemoLoaded = true;
-        currentSessionId = null;
-        executeReconciliation(true);
-      }
+      const params = new URLSearchParams(location.search);
+      const preset = (params.get('preset') || (params.get('demo') ? 'xero' : '')).toLowerCase();
+      if (preset) loadPreset(preset === 'demo' ? 'xero' : preset, true);
+      else if (boot.preset) loadPreset(boot.preset, false);
     })();
   </script>
   <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>

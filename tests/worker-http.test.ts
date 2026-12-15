@@ -791,7 +791,6 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
     const captured: any[] = [];
     const sentryEnvelopes: string[] = [];
-    const origFetch = globalThis.fetch;
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (urlStr === "https://ops.preps.in/v1/ingest") {
@@ -802,7 +801,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
         sentryEnvelopes.push(String(init?.body ?? ""));
         return new Response(JSON.stringify({ id: "00000000000000000000000000000000" }), { status: 200 });
       }
-      return origFetch(input as any, init);
+      throw new Error("Unexpected outbound request");
     });
 
     try {
@@ -844,6 +843,21 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
         ctx
       );
 
+      const post = (path: string, body: unknown) => worker.fetch(
+        new Request("https://clearrecon.preps.in/api/v1/" + path, {
+          method: "POST", headers: { "x-ops-telemetry-test": "1", "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }), env, ctx
+      );
+      expect((await post("extract-statement", { rawText: " " })).status).toBe(400);
+      expect(captured.filter(e => e.stage?.endsWith("_run"))).toEqual([]);
+      for (const ledgerCsv of [DEMO_XERO_LEDGER_CSV, DEMO_XERO_LEDGER_CSV.replace("1250.00", "1251.00")]) {
+        const response = await post("reconcile", { isDemo: true, statementCsv: DEMO_STATEMENT_CSV, ledgerCsv });
+        expect(response.status).toBe(200);
+      }
+      expect(captured.filter(e => e.stage?.endsWith("_run")).map(e => e.stage))
+        .toEqual(["sample_run", "real_run"]);
+
       await Promise.all(pending);
 
       expect(captured).toContainEqual(
@@ -872,11 +886,12 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
           rule: "PARSE_EMPTY_LINES",
         })
       );
-      expect(sentryEnvelopes.length).toBeGreaterThanOrEqual(1);
-      const sentryPayload = JSON.parse(sentryEnvelopes[sentryEnvelopes.length - 1].split("\n")[2]);
-      expect(sentryPayload.level).toBe("warning");
-      expect(sentryPayload.tags.app).toBe("clearrecon");
-      expect(sentryPayload.tags.rule).toBe("PARSE_EMPTY_LINES");
+      expect(sentryEnvelopes.map(body => JSON.parse(body.split("\n")[2]))).toContainEqual(
+        expect.objectContaining({
+          level: "warning",
+          tags: expect.objectContaining({ app: "clearrecon", rule: "PARSE_EMPTY_LINES" }),
+        })
+      );
     } finally {
       spy.mockRestore();
     }
