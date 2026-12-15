@@ -637,6 +637,22 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       opacity: 1;
     }
 
+    #license {
+      margin-block-end: 1rem;
+      font-size: .9rem;
+      color: var(--emerald);
+    }
+    #license summary { cursor: pointer; font-weight: 600; }
+    #license[open] {
+      padding: 1rem;
+      background: var(--emerald-bg);
+      border: 1px solid var(--emerald-border);
+      border-radius: var(--radius);
+    }
+    #license form { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .75rem; }
+    #license input { flex: 1 1 20rem; min-width: 0; }
+    #license-status { align-self: center; color: var(--ink); }
+
     footer {
       max-inline-size: 1360px;
       margin-inline: auto;
@@ -687,6 +703,15 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         ).join("")}
       </div>
     </section>
+
+    <details id="license">
+      <summary>Activate Polar License Key</summary>
+      <form class="field" style="flex-direction:row">
+        <input type="password" id="license-key" aria-label="Polar license key" placeholder="CRCN-..." autocomplete="off" required>
+        <button type="submit" class="btn btn-emerald">Activate Pro</button>
+        <span id="license-status" role="status"></span>
+      </form>
+    </details>
 
     <section class="meta-strip" aria-label="Reconciliation context settings">
       <div class="field">
@@ -1555,6 +1580,53 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       }
 
       const params = new URLSearchParams(location.search);
+      const activatedKey = 'clearrecon_activated_' + workspaceId;
+      if (localStorage.getItem(activatedKey) === '1') {
+        const initialPlan = elEntitlement.textContent;
+        fetch('/api/v1/workspace', { headers: { 'X-Workspace-Id': workspaceId } })
+          .then(response => response.ok ? response.json() : null)
+          .then(data => {
+            if (data && elEntitlement.textContent === initialPlan) renderEntitlement(data.entitlement);
+          })
+          .catch(() => {}); // Reconciliation also refreshes the plan.
+      }
+
+      const license = document.getElementById('license');
+      const licenseKey = document.getElementById('license-key');
+      const licenseStatus = document.getElementById('license-status');
+      if (params.get('checkout') === 'success') {
+        license.open = true;
+        licenseKey.focus();
+      }
+      license.querySelector('form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const button = license.querySelector('button');
+        if (button.disabled) return;
+        button.disabled = true;
+        licenseStatus.textContent = 'Checking key…';
+        try {
+          const response = await fetch('/api/v1/billing/activate-license', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
+            body: JSON.stringify({ licenseKey: licenseKey.value.trim() }),
+          });
+          const data = await response.json();
+          if (!response.ok || !data.ok) {
+            licenseStatus.textContent = data.error || 'Activation failed. Please try again.';
+            licenseKey.select();
+            return;
+          }
+          licenseKey.value = '';
+          elEntitlement.textContent = 'PRO Plan Active';
+          licenseStatus.textContent = 'Pro is active for this workspace.';
+          localStorage.setItem(activatedKey, '1');
+        } catch {
+          licenseStatus.textContent = 'Could not verify your key. Please try again.';
+        } finally {
+          button.disabled = false;
+        }
+      });
+
       const preset = (params.get('preset') || (params.get('demo') ? 'xero' : '')).toLowerCase();
       if (preset) loadPreset(preset === 'demo' ? 'xero' : preset, true);
       else if (boot.preset) loadPreset(boot.preset, false);

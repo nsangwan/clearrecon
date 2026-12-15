@@ -1,3 +1,4 @@
+import { POLAR_PRODUCT_ID, validatePolarLicense } from "./polar";
 import { extractUnstructuredStatement } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
 import { ReconWorkspaceDO } from "./do/ReconWorkspaceDO";
@@ -244,7 +245,7 @@ function normalizeJsonLedgerLines(
   return out;
 }
 
-function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>): string | null {
+function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>, provider: "polar" | "dodo"): string | null {
   const candidates: unknown[] = [];
   const data =
     typeof payload.data === "object" && payload.data !== null
@@ -270,7 +271,7 @@ function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>):
     customFields.workspaceId,
     metaTop.workspace_id,
     metaTop.workspaceId,
-    data.external_customer_id,
+    provider === "dodo" ? data.external_customer_id : undefined,
     payload.workspace_id
   );
 
@@ -445,6 +446,32 @@ const router = {
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const status = await wsStub.getStatus(workspaceId);
         return jsonResponse({ ok: true, workspaceId, ...status });
+      }
+
+      if (method === "POST" && pathname === "/api/v1/billing/activate-license") {
+        let body: { licenseKey?: unknown };
+        try {
+          body = JSON.parse(await readBoundedText(request, 4096));
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid license request." }, 400);
+        }
+        const key = typeof body?.licenseKey === "string" ? body.licenseKey.trim() : "";
+        const valid = key ? await validatePolarLicense(key).catch(() => null) : false;
+        if (valid === null) {
+          return jsonResponse({ ok: false, error: "Polar is unavailable. Try again shortly." }, 503);
+        }
+        if (!valid) {
+          return jsonResponse({ ok: false, error: "Invalid or expired ClearRecon Pro license key." }, 402);
+        }
+
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        await wsStub.applyBillingWebhook({
+          provider: "polar",
+          eventId: `license:${crypto.randomUUID()}`,
+          eventType: "license_key.granted",
+          workspaceId,
+        });
+        return jsonResponse({ ok: true, workspaceId, plan: "pro" });
       }
 
       // =====================================================================
@@ -953,8 +980,22 @@ const router = {
         }
 
         const payload = JSON.parse(rawBody || "{}") as Record<string, unknown>;
-        const targetWorkspaceId = extractWorkspaceIdFromWebhookPayload(payload);
+        const dataObj =
+          typeof payload.data === "object" && payload.data !== null
+            ? (payload.data as Record<string, unknown>)
+            : {};
+        if (provider === "polar") {
+          const product = dataObj.product as { id?: unknown } | null;
+          const productId = dataObj.product_id ?? product?.id ?? payload.product_id;
+          if (productId != null && productId !== POLAR_PRODUCT_ID) {
+            return jsonResponse({ ok: true, ignored: "other_product" });
+          }
+        }
+        const targetWorkspaceId = extractWorkspaceIdFromWebhookPayload(payload, provider);
         if (!targetWorkspaceId) {
+          if (provider === "polar") {
+            return jsonResponse({ ok: true, mode: "license_key_activation" });
+          }
           return jsonResponse(
             {
               ok: false,
@@ -970,10 +1011,6 @@ const router = {
             : typeof payload.event_type === "string"
               ? payload.event_type
               : "subscription.active";
-        const dataObj =
-          typeof payload.data === "object" && payload.data !== null
-            ? (payload.data as Record<string, unknown>)
-            : {};
         const customerId =
           typeof dataObj.customer_id === "string" ? dataObj.customer_id : undefined;
 

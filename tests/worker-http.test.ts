@@ -442,6 +442,84 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     expect(respondData.packet.supplierResponses[0].statusTag).toBe("PDF_SENT");
   });
 
+  const granted = {
+    benefit_id: "a0e4d869-d62e-4e86-9392-dfbf659c447d",
+    status: "granted",
+    expires_at: null,
+  };
+
+  it.each([
+    [200, granted, 200],
+    [200, { ...granted, expires_at: "2099-01-01T00:00:00Z" }, 200],
+    [403, granted, 402],
+    [200, { ...granted, benefit_id: "other" }, 402],
+    [200, { ...granted, status: "revoked" }, 402],
+    [200, { ...granted, expires_at: "2020-01-01T00:00:00Z" }, 402],
+    [200, { ...granted, expires_at: "invalid" }, 402],
+    [503, granted, 503],
+  ] as const)("validates Polar response %i %j before granting Pro", async (status, license, expected) => {
+    const { env, ctx } = createMockWorkerEnv();
+    const headers = { "X-Workspace-Id": "ws_license", "Content-Type": "application/json" };
+    const polar = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(license, { status }));
+    try {
+      const response = await worker.fetch(
+        new Request("https://clearrecon.test/api/v1/billing/activate-license", {
+          method: "POST", headers, body: JSON.stringify({ licenseKey: " CRCN-test " }),
+        }), env, ctx
+      );
+      expect(polar).toHaveBeenCalledWith(
+        "https://api.polar.sh/v1/customer-portal/license-keys/validate",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            key: "CRCN-test",
+            organization_id: "2ac2e0b7-0186-4cc8-bf1c-108d1e3171ab",
+            benefit_id: granted.benefit_id,
+          }),
+        })
+      );
+      expect(response.status).toBe(expected);
+      if (expected === 200) {
+        expect(await response.json()).toEqual({ ok: true, workspaceId: "ws_license", plan: "pro" });
+      }
+      const workspace = await worker.fetch(
+        new Request("https://clearrecon.test/api/v1/workspace", { headers }), env, ctx
+      );
+      expect(await workspace.json()).toMatchObject({
+        entitlement: { plan: expected === 200 ? "PRO" : "FREE" },
+      });
+    } finally {
+      polar.mockRestore();
+    }
+  });
+
+  it.each([
+    ["decoded", { product_id: "other", metadata: { workspace_id: "ws_other" } }, { ignored: "other_product" }],
+    ["decoded", { external_customer_id: "customer" }, { mode: "license_key_activation" }],
+    ["raw", { product_id: "3d3d32b0-f66f-4bc8-8ace-c9241ff8b1a7" }, { mode: "license_key_activation" }],
+  ] as const)("acknowledges signed Polar events with %s whsec_ bytes", async (encoding, data, result) => {
+    const secret = "whsec_" + btoa("test-secret");
+    const { env, ctx } = createMockWorkerEnv({ POLAR_WEBHOOK_SECRET: secret });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const body = JSON.stringify({ type: "order.paid", data });
+    const signature = await computeHmacSha256(
+      new TextEncoder().encode(encoding === "raw" ? secret : "test-secret"),
+      `msg_test.${timestamp}.${body}`
+    );
+    const response = await worker.fetch(
+      new Request("https://clearrecon.test/api/webhooks/polar", {
+        method: "POST", body,
+        headers: {
+          "webhook-id": "msg_test",
+          "webhook-timestamp": timestamp,
+          "webhook-signature": "v1," + bytesToBase64(signature),
+        },
+      }), env, ctx
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, ...result });
+  });
+
   it("enforces 402 paywall on 2nd custom statement and unlocks PRO via HMAC-signed Polar.sh webhook", async () => {
     const testPolarSecret = "polar_test_wh_secret_99123";
     const { env, ctx } = createMockWorkerEnv({ POLAR_WEBHOOK_SECRET: testPolarSecret });

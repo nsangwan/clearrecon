@@ -847,7 +847,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
           </ul>
           <a class="cta-btn cta-primary" href="${escapeHtml(polarUrl)}">
             <span class="cta-title">Upgrade to ClearRecon Pro — $49/mo</span>
-            <span class="cta-desc">Instant Polar.sh checkout &amp; HMAC webhook activation</span>
+            <span class="cta-desc">Activate with your Polar license key</span>
           </a>
         </div>
       </div>
@@ -870,7 +870,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
       {
         question: "How is ClearRecon Pro activated on my workspace after Polar.sh payment?",
         answer:
-          "Include your workspace_id in Polar checkout metadata. Polar sends a cryptographically signed Standard Webhook to /api/webhooks/polar that flips your SQLite Durable Object workspace entitlement to PRO immediately.",
+          "Open the ClearRecon workbench in the browser you use for reconciliation. Select Activate Polar License Key, paste your CRCN- key from Polar, and choose Activate Pro.",
       },
       {
         question: "Are there extra per-supplier or per-accounting-client charges on ClearRecon Pro?",

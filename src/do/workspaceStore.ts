@@ -390,7 +390,8 @@ export class WorkspaceStore {
       lowerType.includes("refunded");
     const isUpgrade =
       !isCancellation &&
-      (lowerType.includes("active") ||
+      (lowerType === "license_key.granted" ||
+        lowerType.includes("active") ||
         lowerType.includes("created") ||
         lowerType.includes("updated") ||
         lowerType.includes("paid") ||
