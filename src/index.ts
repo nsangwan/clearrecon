@@ -21,6 +21,7 @@ import type {
   SupplierStatementLine,
 } from "./engine/types";
 import {
+  CLEARRECON_CANONICAL_ORIGIN,
   CLEARRECON_INDEXNOW_KEY,
   buildClearReconMcpManifest,
   DIAGNOSTICS,
@@ -285,6 +286,11 @@ const router = {
   async dispatch(request: Request, env: Env, ctx: ExecutionContext, method: string): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+
+    // HEAD is dispatched as GET. Keep API and MCP writes on the original host.
+    if (method === "GET" && url.hostname === "clearrecon.preps.in") {
+      return Response.redirect(CLEARRECON_CANONICAL_ORIGIN + pathname + url.search, 301);
+    }
 
     if (method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });

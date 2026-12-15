@@ -1,3 +1,4 @@
+import registry from "../server.json";
 import { CLEARRECON_MCP_PROTOCOL_VERSION, CLEARRECON_MCP_TOOLS } from "./mcp/server";
 
 import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl } from "./pro";
@@ -59,12 +60,12 @@ export function buildClearReconMcpManifest(env: Env) {
     displayName: "ClearRecon — 5-Pass Deterministic Supplier Statement & AP Reconciliation MCP Server",
     description:
       "Penny-exact integer-cent supplier statement vs Accounts Payable ledger reconciliation engine for TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, and Google Sheets. Returns mathematically proven closing balance equations and categorized AP discrepancies.",
-    version: "1.0.0",
+    version: registry.version,
     protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
     publisher: {
       name: "PiStack",
-      url: origin,
-      supportEmail: "hello@preps.in",
+      url: "https://pistacks.com",
+      supportEmail: "hello@pistacks.com",
     },
     homepage: origin,
     pricingUrl: `${origin}/pricing`,
@@ -222,7 +223,7 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 
 ## Publisher & Legal
 
-- **Publisher:** PiStack (\`hello@preps.in\`)
+- **Publisher:** PiStack (\`hello@pistacks.com\`)
 - **Privacy Policy:** ${origin}/privacy
 - **Terms of Service:** ${origin}/terms
 `;

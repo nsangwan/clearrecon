@@ -1,4 +1,4 @@
-export const CLEARRECON_CANONICAL_ORIGIN = "https://clearrecon.preps.in";
+export const CLEARRECON_CANONICAL_ORIGIN = "https://clearrecon.pistacks.com";
 
 export function getPolarCheckoutUrl(
   env: Env,

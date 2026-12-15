@@ -254,7 +254,7 @@ function createMockWorkerEnv(overrides?: Record<string, string>) {
   const envObj = {
     AI: aiMock,
     APP_NAME: "ClearRecon",
-    PUBLIC_BASE_URL: "https://clearrecon.nitin-sngwn.workers.dev",
+    PUBLIC_BASE_URL: "https://clearrecon.pistacks.com",
     PRO_PRICE_MONTHLY_USD: "49",
     DEFAULT_MONTHLY_AI_TOKEN_CAP: "75000",
     RECON_WORKSPACE: doNamespace,
@@ -293,10 +293,10 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     expect(hJson.ok).toBe(true);
   });
 
-  it("extracts unstructured statement lines via POST /api/v1/extract-statement", async () => {
+  it.each(["clearrecon.preps.in", "clearrecon.pistacks.com"])("extracts statement lines via POST /api/v1/extract-statement on %s", async (host) => {
     const { env, ctx } = createMockWorkerEnv();
     const res = await worker.fetch(
-      new Request("https://clearrecon.test/api/v1/extract-statement", {
+      new Request(`https://${host}/api/v1/extract-statement`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Workspace-Id": "ws_ext_1" },
         body: JSON.stringify({ rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT }),
@@ -774,7 +774,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     expect(opt.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
 
-  it("embeds ops.preps.in/beacon.js + 1-click data-ops-report and emits funnel/friction telemetry", async () => {
+  it("embeds ops.pistacks.com/beacon.js + 1-click data-ops-report and emits funnel/friction telemetry", async () => {
     const { env } = createMockWorkerEnv();
     const pending: Promise<unknown>[] = [];
     const ctx = {
@@ -786,14 +786,14 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
     const homeRes = await worker.fetch(new Request("https://clearrecon.test/"), env, ctx);
     const homeHtml = await homeRes.text();
-    expect(homeHtml).toContain('src="https://ops.preps.in/beacon.js" data-app="clearrecon"');
+    expect(homeHtml).toContain('src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"');
     expect(homeHtml).toContain("data-ops-report");
 
     const captured: any[] = [];
     const sentryEnvelopes: string[] = [];
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (urlStr === "https://ops.preps.in/v1/ingest") {
+      if (urlStr === "https://ops.pistacks.com/v1/ingest") {
         captured.push(JSON.parse(String(init?.body ?? "{}")));
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
@@ -806,7 +806,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
     try {
       await worker.fetch(
-        new Request("https://clearrecon.preps.in/mcp", {
+        new Request("https://clearrecon.pistacks.com/mcp", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -831,7 +831,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
       );
 
       await worker.fetch(
-        new Request("https://clearrecon.preps.in/api/v1/reconcile", {
+        new Request("https://clearrecon.pistacks.com/api/v1/reconcile", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -844,7 +844,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
       );
 
       const post = (path: string, body: unknown) => worker.fetch(
-        new Request("https://clearrecon.preps.in/api/v1/" + path, {
+        new Request("https://clearrecon.pistacks.com/api/v1/" + path, {
           method: "POST", headers: { "x-ops-telemetry-test": "1", "Content-Type": "application/json" },
           body: JSON.stringify(body),
         }), env, ctx

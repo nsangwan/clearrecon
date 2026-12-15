@@ -74,10 +74,10 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string, path = "
     </article>
   </main>
   <footer>
-    <span>ClearRecon by PiStack — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
+    <span>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
     <span><a href="/pricing">Pricing</a> • <a href="/llms.txt">llms.txt</a> • <a href="/privacy">Privacy</a> • <a href="/terms">Terms</a> • <a href="/support">Support</a></span>
   </footer>
-  <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>
+  <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
 }
@@ -168,6 +168,7 @@ export function renderSupportPage(publicBaseUrl: string): string {
     <p>Check live edge service health anytime at <a href="${publicBaseUrl}/api/health"><code>${publicBaseUrl}/api/health</code></a>.</p>
 
     <h2>Contact Engineering &amp; Billing Support</h2>
+    <p>Email <a href="mailto:hello@pistacks.com">hello@pistacks.com</a> for support.</p>
     <p>Open an issue or feature request on GitHub at <a href="https://github.com/nsangwan/clearrecon/issues">github.com/nsangwan/clearrecon/issues</a> for priority response within 1 business day.</p>
     `,
     "/support"

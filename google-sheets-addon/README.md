@@ -1,6 +1,6 @@
 # ClearRecon — Google Sheets Add-on (`google-sheets-addon/`)
 
-Production-ready Google Workspace Marketplace / Google Apps Script companion package connecting Google Sheets AP Ledger workbooks directly to `https://clearrecon.nitin-sngwn.workers.dev`.
+Production-ready Google Workspace Marketplace / Google Apps Script companion package connecting Google Sheets AP Ledger workbooks directly to `https://clearrecon.pistacks.com`.
 
 ## Files Included
 
@@ -17,7 +17,7 @@ Production-ready Google Workspace Marketplace / Google Apps Script companion pac
 
 ## Google Workspace Marketplace Listing URLs
 
-- **Application Homepage:** `https://clearrecon.nitin-sngwn.workers.dev/sheets-addon`
-- **Privacy Policy:** `https://clearrecon.nitin-sngwn.workers.dev/privacy`
-- **Terms of Service:** `https://clearrecon.nitin-sngwn.workers.dev/terms`
-- **Support Page:** `https://clearrecon.nitin-sngwn.workers.dev/support`
+- **Application Homepage:** `https://clearrecon.pistacks.com/sheets-addon`
+- **Privacy Policy:** `https://clearrecon.pistacks.com/privacy`
+- **Terms of Service:** `https://clearrecon.pistacks.com/terms`
+- **Support Page:** `https://clearrecon.pistacks.com/support`

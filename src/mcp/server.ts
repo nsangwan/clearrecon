@@ -1,3 +1,4 @@
+import registry from "../../server.json";
 import { proUpgrade } from "../pro";
 import { extractStatementDeterministic } from "../ai/extractor";
 import { formatCents } from "../engine/money";
@@ -515,7 +516,7 @@ function buildDiscrepancySummary(
 export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
   return {
     name: "clearrecon-mcp",
-    version: "1.0.0",
+    version: registry.version,
     protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
     transport: "streamable-http",
     endpoint: `${publicBaseUrl}/mcp`,
@@ -575,7 +576,7 @@ export async function handleClearReconMcpPost(
           },
           serverInfo: {
             name: "clearrecon-mcp",
-            version: "1.0.0",
+            version: registry.version,
           },
           instructions:
             "Use reconcile_vendor_statement to run ClearRecon's 5-pass integer-cent reconciliation across TallyPrime (Dr/Cr), Xero, QuickBooks Online, Zoho Books, or Generic CSV/JSON lines, and summarize_discrepancies to generate a penny-verified closing audit summary, vendor email draft, and ERP adjustment CSV.",

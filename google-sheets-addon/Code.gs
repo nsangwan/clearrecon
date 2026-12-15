@@ -7,7 +7,7 @@
  * @OnlyCurrentDoc
  */
 
-var CLEARRECON_API_BASE = 'https://clearrecon.nitin-sngwn.workers.dev';
+var CLEARRECON_API_BASE = 'https://clearrecon.pistacks.com';
 var AUDIT_TAB_NAME = 'ClearRecon — Missing & Disputed';
 
 function onInstall(e) {
@@ -152,7 +152,7 @@ function formatCentsLocal_(cents, currency) {
 /**
  * Main Google Sheets Reconciliation Action:
  * 1. Reads highlighted cells or full active AP Ledger sheet (excluding previous ClearRecon status columns).
- * 2. Calls live https://clearrecon.nitin-sngwn.workers.dev/api/v1/reconcile.
+ * 2. Calls live https://clearrecon.pistacks.com/api/v1/reconcile.
  * 3. Writes color-coded statuses back onto the Ledger tab and builds the "ClearRecon — Missing & Disputed" audit tab.
  */
 function reconcileActiveSheetWithStatement(payload) {

@@ -9,12 +9,12 @@
     "https://www.googleapis.com/auth/script.external_request"
   ],
   "urlFetchWhitelist": [
-    "https://clearrecon.nitin-sngwn.workers.dev/"
+    "https://clearrecon.pistacks.com/"
   ],
   "addOns": {
     "common": {
       "name": "ClearRecon — AP & Supplier Statement Reconciliation",
-      "logoUrl": "https://clearrecon.nitin-sngwn.workers.dev/favicon.ico",
+      "logoUrl": "https://clearrecon.pistacks.com/favicon.ico",
       "useLocaleFromApp": true,
       "homepageTrigger": {
         "runFunction": "onHomepage",
@@ -23,7 +23,7 @@
       "universalActions": [
         {
           "label": "Open ClearRecon Web Workbench & Documentation",
-          "openLink": "https://clearrecon.nitin-sngwn.workers.dev/sheets-addon"
+          "openLink": "https://clearrecon.pistacks.com/sheets-addon"
         }
       ]
     },

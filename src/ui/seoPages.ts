@@ -54,8 +54,8 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
         publisher: {
           "@type": "Organization",
           name: "PiStack",
-          url: CLEARRECON_CANONICAL_ORIGIN,
-          email: "hello@preps.in",
+          url: "https://pistacks.com",
+          email: "hello@pistacks.com",
         },
         offers: [
           {
@@ -405,7 +405,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
     ${faqHtml}
   </main>
   <footer>
-    <div>ClearRecon by PiStack — Deterministic Penny-Exact Supplier Statement &amp; AP Reconciliation Engine</div>
+    <div>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Deterministic Penny-Exact Supplier Statement &amp; AP Reconciliation Engine</div>
     <nav aria-label="Footer navigation">
       <a href="/">5-Pass Workbench</a>
       <a href="/tally-vendor-reconciliation">TallyPrime Reconciliation</a>
@@ -420,7 +420,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
     </nav>
   </footer>
   ${opts.inlineScript ? `<script type="module">${opts.inlineScript}</script>` : ""}
-  <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>
+  <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
 }
@@ -555,7 +555,7 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
       {
         question: "Can our CA firm call ClearRecon from Claude Desktop, Cursor, or Google Sheets?",
         answer:
-          "Yes. Use the ClearRecon Google Sheets Companion Add-on directly inside client workbooks, or connect any MCP client to https://clearrecon.preps.in/mcp to invoke reconcile_vendor_statement and summarize_discrepancies.",
+          "Yes. Use the ClearRecon Google Sheets Companion Add-on directly inside client workbooks, or connect any MCP client to https://clearrecon.pistacks.com/mcp to invoke reconcile_vendor_statement and summarize_discrepancies.",
       },
     ],
     polarCheckoutUrl: polarUrl,
@@ -793,7 +793,7 @@ export function renderGoogleSheetsAddonSeoPage(env: Env, publicBaseUrl: string):
       {
         question: "What Google permissions does the ClearRecon Sheets sidebar require?",
         answer:
-          "Only spreadsheets.currentonly (access strictly limited to the single workbook where you invoke the sidebar), script.container.ui (to render the sidebar), and script.external_request to https://clearrecon.preps.in. It never requests Drive-wide read permissions.",
+          "Only spreadsheets.currentonly (access strictly limited to the single workbook where you invoke the sidebar), script.container.ui (to render the sidebar), and script.external_request to https://clearrecon.pistacks.com. It never requests Drive-wide read permissions.",
       },
       {
         question: "Can I use my ClearRecon Pro ($49/mo) workspace inside Google Sheets?",

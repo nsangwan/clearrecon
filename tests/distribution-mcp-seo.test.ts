@@ -1,3 +1,4 @@
+import registry from "../server.json";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -23,7 +24,7 @@ function createTestEnv(polarCheckoutUrl = "https://buy.polar.sh/polar_cl_clearre
   const envObj = {
     AI: { async run() { return { response: "", usage: { total_tokens: 0 } }; } },
     APP_NAME: "ClearRecon",
-    PUBLIC_BASE_URL: "https://clearrecon.preps.in",
+    PUBLIC_BASE_URL: "https://clearrecon.pistacks.com",
     PRO_PRICE_MONTHLY_USD: "49",
     DEFAULT_MONTHLY_AI_TOKEN_CAP: "75000",
     POLAR_CHECKOUT_URL: polarCheckoutUrl,
@@ -58,6 +59,22 @@ function extractJsonLd(html: string): any {
 }
 
 describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & IndexNow", () => {
+  it("publishes the production MCP Registry entry", () => {
+    expect(registry.version).toBe("1.0.1");
+    expect(registry.description.length).toBeLessThanOrEqual(100);
+    expect(registry.websiteUrl).toBe("https://clearrecon.pistacks.com");
+    expect(registry.remotes[0].url).toBe("https://clearrecon.pistacks.com/mcp");
+  });
+
+  it.each(["GET", "HEAD"])("redirects legacy %s requests with the path and query intact", async (method) => {
+    const { env, ctx } = createTestEnv();
+    const path = "/dispute/a%2Fb?ref=x%20y&ref=z";
+    const response = await worker.fetch(new Request("https://clearrecon.preps.in" + path, { method }), env, ctx);
+    expect(response.status).toBe(301);
+    expect(response.headers.get("Location")).toBe("https://clearrecon.pistacks.com" + path);
+    if (method === "HEAD") expect(response.body).toBeNull();
+  });
+
   it.each([
     ["/vendor-statement-reconciliation-tool", "xero", "XERO"],
     ["/zoho-books-vendor-reconciliation", "zoho", "ZOHO_BOOKS"],
@@ -98,7 +115,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(stopPropagation).toHaveBeenCalledOnce();
     expect(sendBeacon).toHaveBeenCalledOnce();
     const [url, payload] = sendBeacon.mock.calls[0];
-    expect(url).toBe("https://ops.preps.in/v1/beacon");
+    expect(url).toBe("https://ops.pistacks.com/v1/beacon");
     expect(JSON.parse(await payload.text())).toMatchObject({
       app: "clearrecon", stage: "upgrade_click", context: "post-recon-result",
     });
@@ -162,7 +179,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     ];
 
     for (const r of seoRoutes) {
-      const res = await worker.fetch(new Request(`https://clearrecon.preps.in${r.path}`), env, ctx);
+      const res = await worker.fetch(new Request(`https://clearrecon.pistacks.com${r.path}`), env, ctx);
       expect(res.status).toBe(200);
       expect(res.headers.get("Content-Type")).toContain("text/html");
       const html = await res.text();
@@ -182,7 +199,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     // Also verify canonicals on /, /privacy, /terms
     for (const legalPath of ["/", "/privacy", "/terms"]) {
       const res = await worker.fetch(
-        new Request(`https://clearrecon.preps.in${legalPath}`),
+        new Request(`https://clearrecon.pistacks.com${legalPath}`),
         env,
         ctx
       );
@@ -199,14 +216,17 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     const { env, ctx } = createTestEnv(polarUrl);
 
     for (const path of ["/.well-known/mcp.json", "/mcp.json"]) {
-      const res = await worker.fetch(new Request(`https://clearrecon.preps.in${path}`), env, ctx);
+      const res = await worker.fetch(new Request(`https://clearrecon.pistacks.com${path}`), env, ctx);
       expect(res.status).toBe(200);
       expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
       const manifest = (await res.json()) as any;
       expect(manifest.name).toBe("clearrecon");
+      expect(manifest.version).toBe(registry.version);
+      expect(manifest.publisher.url).toBe("https://pistacks.com");
+      expect(manifest.publisher.supportEmail).toBe("hello@pistacks.com");
       expect(manifest.publisher.name).toBe("PiStack");
       expect(manifest.transport.type).toBe("streamable-http");
-      expect(manifest.transport.url).toBe("https://clearrecon.preps.in/mcp");
+      expect(manifest.transport.url).toBe("https://clearrecon.pistacks.com/mcp");
       expect(manifest.authentication.proTier.checkoutUrl).toBe(polarUrl);
       expect(manifest.tools.map((t: any) => t.name)).toEqual([
         "reconcile_vendor_statement",
@@ -214,18 +234,34 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       ]);
     }
 
-    const infoRes = await worker.fetch(new Request("https://clearrecon.preps.in/mcp"), env, ctx);
+    const infoRes = await worker.fetch(new Request("https://clearrecon.pistacks.com/mcp"), env, ctx);
     expect(infoRes.status).toBe(200);
     const infoJson = (await infoRes.json()) as any;
     expect(infoJson.name).toBe("clearrecon-mcp");
+    expect(infoJson.version).toBe(registry.version);
     expect(infoJson.tools).toHaveLength(2);
   });
 
-  it("handles POST /mcp JSON-RPC 2.0 initialize, notifications/initialized, ping, and tools/list", async () => {
+  it.each(["clearrecon.preps.in", "clearrecon.pistacks.com"])("handles POST /mcp on %s", async (host) => {
+    const { env, ctx } = createTestEnv();
+    const pingRes = await worker.fetch(
+      new Request(`https://${host}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      }),
+      env,
+      ctx
+    );
+    expect(pingRes.status).toBe(200);
+    expect(((await pingRes.json()) as any).result).toEqual({});
+  });
+
+  it("handles POST /mcp JSON-RPC 2.0 initialize, notifications/initialized, and tools/list", async () => {
     const { env, ctx } = createTestEnv();
 
     const initRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
@@ -236,10 +272,11 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(initRes.status).toBe(200);
     const initJson = (await initRes.json()) as any;
     expect(initJson.result.protocolVersion).toBe("2025-03-26");
+    expect(initJson.result.serverInfo.version).toBe(registry.version);
     expect(initJson.result.serverInfo.name).toBe("clearrecon-mcp");
 
     const notifRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
@@ -249,19 +286,8 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     );
     expect(notifRes.status).toBe(202);
 
-    const pingRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
-      }),
-      env,
-      ctx
-    );
-    expect(((await pingRes.json()) as any).result).toEqual({});
-
     const listRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
@@ -285,7 +311,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       { format: "QUICKBOOKS_ONLINE", csv: DEMO_QBO_LEDGER_CSV },
     ]) {
       const callRes = await worker.fetch(
-        new Request("https://clearrecon.preps.in/mcp", {
+        new Request("https://clearrecon.pistacks.com/mcp", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -317,7 +343,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       expect(recon.proUpgrade).toMatchObject({
         plan: "ClearRecon Pro ($49/mo)",
         checkoutUrl: "https://buy.polar.sh/polar_cl_clearrecon_test",
-        mcpEndpoint: "https://clearrecon.preps.in/mcp",
+        mcpEndpoint: "https://clearrecon.pistacks.com/mcp",
         deliverables: expect.arrayContaining([expect.stringContaining("75,000")]),
       });
       expect(recon.detectedLedgerFormat).toBe(erpCase.format);
@@ -333,7 +359,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     const { env, ctx } = createTestEnv();
 
     const sumRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -373,7 +399,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
 
     // Invalid JSON -> -32700
     const badJson = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         body: "{broken",
       }),
@@ -385,7 +411,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
 
     // Missing params on tools/call -> -32602
     const emptyArgs = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -402,7 +428,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
 
     // Unknown tool -> -32601
     const unknownTool = await worker.fetch(
-      new Request("https://clearrecon.preps.in/mcp", {
+      new Request("https://clearrecon.pistacks.com/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -421,17 +447,18 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
   it("serves GET /llms.txt, GET /robots.txt, GET /sitemap.xml (all routes HTTP 200), and IndexNow key verification", async () => {
     const { env, ctx } = createTestEnv();
 
-    const llmsRes = await worker.fetch(new Request("https://clearrecon.preps.in/llms.txt"), env, ctx);
+    const llmsRes = await worker.fetch(new Request("https://clearrecon.pistacks.com/llms.txt"), env, ctx);
     expect(llmsRes.status).toBe(200);
     expect(llmsRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const llmsTxt = await llmsRes.text();
     expect(llmsTxt).toContain("# ClearRecon");
-    expect(llmsTxt).toContain("https://clearrecon.preps.in/mcp");
+    expect(llmsTxt).toContain("hello@pistacks.com");
+    expect(llmsTxt).toContain("https://clearrecon.pistacks.com/mcp");
     expect(llmsTxt).toContain("reconcile_vendor_statement");
     expect(llmsTxt).toContain("summarize_discrepancies");
 
     const robotsRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/robots.txt"),
+      new Request("https://clearrecon.pistacks.com/robots.txt"),
       env,
       ctx
     );
@@ -441,7 +468,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(robotsTxt).toContain(`Sitemap: ${CLEARRECON_CANONICAL_ORIGIN}/sitemap.xml`);
 
     const sitemapRes = await worker.fetch(
-      new Request("https://clearrecon.preps.in/sitemap.xml"),
+      new Request("https://clearrecon.pistacks.com/sitemap.xml"),
       env,
       ctx
     );
@@ -452,7 +479,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     for (const entry of CLEARRECON_SITEMAP_ENTRIES) {
       expect(sitemapXml).toContain(`<loc>${CLEARRECON_CANONICAL_ORIGIN}${entry.path}</loc>`);
       const routeCheck = await worker.fetch(
-        new Request(`https://clearrecon.preps.in${entry.path}`),
+        new Request(`https://clearrecon.pistacks.com${entry.path}`),
         env,
         ctx
       );
@@ -460,7 +487,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     }
 
     const indexNowRes = await worker.fetch(
-      new Request(`https://clearrecon.preps.in/${CLEARRECON_INDEXNOW_KEY}.txt`),
+      new Request(`https://clearrecon.pistacks.com/${CLEARRECON_INDEXNOW_KEY}.txt`),
       env,
       ctx
     );

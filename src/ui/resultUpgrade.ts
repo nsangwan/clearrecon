@@ -20,7 +20,7 @@ export const resultUpgradeScript = `
   const proPanel = document.getElementById('result-pro');
   proPanel.querySelector('[data-upgrade-cta]').addEventListener('click', event => {
     event.stopPropagation();
-    const endpoint = 'https://ops.preps.in/v1/beacon';
+    const endpoint = 'https://ops.pistacks.com/v1/beacon';
     const body = JSON.stringify({
       app: 'clearrecon', kind: 'funnel', stage: 'upgrade_click',
       route: location.pathname, context: event.currentTarget.dataset.upgradeCta

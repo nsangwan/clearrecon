@@ -958,7 +958,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
   <footer>
     <div>
-      <strong>ClearRecon by PiStack</strong> — Deterministic Integer-Cent AP &amp; Supplier Statement Reconciliation on Cloudflare Workers &amp; SQLite Durable Objects.
+      <strong>ClearRecon by <a href="https://pistacks.com">PiStack</a></strong> — Deterministic Integer-Cent AP &amp; Supplier Statement Reconciliation on Cloudflare Workers &amp; SQLite Durable Objects.
     </div>
     <div style="display:flex; gap:0.95rem; flex-wrap:wrap;">
       <a href="/tally-vendor-reconciliation">TallyPrime</a>
@@ -1560,7 +1560,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       else if (boot.preset) loadPreset(boot.preset, false);
     })();
   </script>
-  <script defer src="https://ops.preps.in/beacon.js" data-app="clearrecon"></script>
+  <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
 }
