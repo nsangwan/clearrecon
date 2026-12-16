@@ -155,15 +155,23 @@ function readOnlyTool(title: string) {
   };
 }
 
+const exampleInvoice = { reference: "INV-1", amountCents: 100 };
+const exampleArgs = { isSample: true, statementLines: [exampleInvoice], ledgerLines: [exampleInvoice] };
+const wrappers = ["input", "data", "payload"];
+const wrapperSchemas = Object.fromEntries(wrappers.map(name => [name, {
+  type: "object",
+  description: "Optional wrapper for the same tool arguments.",
+}]));
+
 export const CLEARRECON_MCP_TOOLS = [
   {
     name: "reconcile_vendor_statement",
     ...readOnlyTool("Reconcile Vendor Statement"),
     description:
-      "Runs ClearRecon's 100% deterministic 5-pass integer-cent reconciliation engine comparing a supplier statement (CSV/TSV, unstructured text, or JSON lines) against an Accounts Payable ledger from TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, or Generic CSV. Proves closing balance gap to $0.00 unexplained drift and classifies missing invoices, duplicate charges, unapplied credits, bank wire fees, typo references, split remittances, and payments in transit.",
+      "Runs ClearRecon's 100% deterministic 5-pass integer-cent reconciliation engine comparing a supplier statement (CSV/TSV, unstructured text, or JSON lines) against an Accounts Payable ledger from TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, or Generic CSV. Proves closing balance gap to $0.00 unexplained drift and classifies missing invoices, duplicate charges, unapplied credits, bank wire fees, typo references, split remittances, and payments in transit. Example arguments\n" + JSON.stringify(exampleArgs),
     inputSchema: {
       type: "object",
-      properties: withAliases(RECONCILIATION_INPUTS, inputAliases),
+      properties: withAliases({ ...RECONCILIATION_INPUTS, ...wrapperSchemas }, inputAliases),
     },
   },
   {
@@ -179,6 +187,7 @@ export const CLEARRECON_MCP_TOOLS = [
           description: "Full result object from reconcile_vendor_statement, including balanceProof. When provided, replaces raw statement and ledger inputs.",
         },
         ...RECONCILIATION_INPUTS,
+        ...wrapperSchemas,
         exportFormat: {
           type: "string",
           enum: ["XERO", "QUICKBOOKS_ONLINE", "TALLY"],
@@ -188,6 +197,28 @@ export const CLEARRECON_MCP_TOOLS = [
     },
   },
 ];
+
+function unwrapToolArgs(args: Record<string, unknown>) {
+  // Preserve outer options and prefer explicit top-level fields on conflicts.
+  const fields = Object.create(null) as Record<string, unknown>;
+  let layer: Record<string, unknown> | undefined = args;
+  while (layer) {
+    for (const [key, value] of Object.entries(layer)) {
+      if (!wrappers.includes(key)) fields[key] ??= value;
+    }
+    const current: Record<string, unknown> = layer;
+    layer = wrappers.map(key => current[key]).find(
+      (value): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
+    );
+  }
+  return fields;
+}
+
+function hasReconciliationData(args: Record<string, unknown>) {
+  // Normalization has already folded aliases, side wrappers and ledgerRawText into these fields.
+  return [args.statementLines, args.ledgerLines].some(rows => Array.isArray(rows) && rows.length > 0)
+    || [args.statementCsv, args.statementRawText, args.ledgerCsv].some(text => typeof text === "string" && text.trim() !== "");
+}
 
 function parseReconciliationInputs(args: Record<string, unknown>) {
   const currency =
@@ -307,9 +338,8 @@ function invalidToolInput(
     "statementLines", "statementCsv", "statementRawText", "ledgerLines", "ledgerCsv", "ledgerRawText",
     ...inputAliases.statementLines, ...inputAliases.statementCsv, ...inputAliases.statementRawText,
     ...inputAliases.ledgerLines, ...inputAliases.ledgerCsv, ...inputAliases.ledgerRawText,
-    ...sideAliases.statement, ...sideAliases.ledger, "rows", "transactions",
+    ...sideAliases.statement, ...sideAliases.ledger, "rows", "transactions", ...wrappers,
   ];
-  const invoice = { reference: "INV-1", amountCents: 100 };
   const repairHint = {
     rule,
     acceptedFields,
@@ -321,10 +351,10 @@ function invalidToolInput(
     recommendedAction: summary
       ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply statement and ledger rows with nonzero amounts."
       : "Supply statement and ledger rows with a reference and a nonzero integer amountCents on each row.",
-    minimalExample: { isSample: true, statementLines: [invoice], ledgerLines: [invoice] },
+    minimalExample: exampleArgs,
   };
   const message = [
-    `${rule}. ${repairHint.recommendedAction}`,
+    `Invalid params. ${repairHint.recommendedAction}`,
     `Accepted fields include ${acceptedFields.join(", ")}.`,
     `Example arguments\n${JSON.stringify(repairHint.minimalExample)}`,
   ].join(" ");
@@ -591,9 +621,14 @@ export async function handleClearReconMcpPost(
     let args = rawArgs;
     if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
       try {
-        args = normalizeReconciliationArgs(rawArgs);
+        args = normalizeReconciliationArgs(unwrapToolArgs(rawArgs));
       } catch {
         return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
+      }
+      const hasResult = toolName === "summarize_discrepancies" && args.reconciliationResult != null;
+      if (!hasResult && !hasReconciliationData(args)) {
+        // Empty probes get the same repair guidance without reporting a parser failure.
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_EMPTY_LINES");
       }
     }
 
@@ -650,7 +685,7 @@ export async function handleClearReconMcpPost(
       } else {
         const outcome = runDeterministicReconcileFromArgs(args);
         if (!outcome.ok) {
-          const rule = args.reconciliationResult === undefined ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
+          const rule = args.reconciliationResult == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
           return invalidToolInput(rpcId, toolName, rule, onOpsEvent);
         }
         summaryOut = buildDiscrepancySummary(outcome.result, exportFormat);

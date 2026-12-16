@@ -21,16 +21,18 @@ describe("MCP input repair", () => {
   const fields = ["statementCsv | statementRawText | statementLines", "ledgerCsv | ledgerLines"];
 
   it.each([
-    [reconcile, {}, "MCP_PARSE_EMPTY_LINES"],
-    [reconcile, { statementLine: [], ledgerCsv: " " }, "MCP_PARSE_EMPTY_LINES"],
+    [reconcile, {}, "MCP_PARSE_EMPTY_LINES", false],
+    [reconcile, { statementLine: [], ledgerCsv: " " }, "MCP_PARSE_EMPTY_LINES", false],
     [reconcile, { statementLines: [null] }, "MCP_PARSE_INVALID_LINES"],
     [reconcile, { ledgerLines: [{ amount: {} }] }, "MCP_PARSE_INVALID_LINES"],
-    [summarize, {}, "MCP_PARSE_EMPTY_LINES"],
+    [summarize, {}, "MCP_PARSE_EMPTY_LINES", false],
     [summarize, { reconciliationResult: { balanceProof: {} } }, "MCP_INVALID_RECONCILIATION_RESULT"],
-  ] as const)("repairs %s with %j", async (name, args, rule) => {
+    [reconcile, { ledgerCsv: "bad,csv" }, "MCP_PARSE_EMPTY_LINES", true],
+  ] as const)("repairs %s with %j", async (name, args, rule, reportsFriction = true) => {
     const { body, stages, events } = await call(name, args);
     expect(stages).toEqual(["mcp_call"]);
-    expect(events).toContainEqual(expect.objectContaining({ kind: "friction", rule }));
+    const friction = events.filter(event => event.kind === "friction");
+    expect(friction).toEqual(reportsFriction ? [expect.objectContaining({ rule })] : []);
     expect(body).toMatchObject({ id: 7, error: { code: -32602 } });
     const hint = body.error.data.repairHint;
     expect(hint).toMatchObject({
