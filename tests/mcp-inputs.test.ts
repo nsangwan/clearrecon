@@ -34,6 +34,39 @@ describe("reconciliation input normalization", () => {
     });
   });
 
+  it.each([
+    ["statementOpening", "ledgerOpening", "maxWriteOff"],
+    ["statement_opening", "ledger_opening", "max_write_off"],
+  ])("converts decimal options including %s once", (statement, ledger, limit) => {
+    const options = { [statement]: "(1,250.25)", [ledger]: 0.29, [limit]: "5.015" };
+    expect(normalizeReconciliationArgs(options)).toMatchObject({
+      statementOpeningCents: -125025, ledgerOpeningCents: 29, maxWriteOffCents: 502,
+    });
+    expect(normalizeReconciliationArgs({
+      ...options, statementOpeningCents: 0, ledger_opening_cents: 1, maxWriteOffCents: 0,
+    })).toMatchObject({ statementOpeningCents: 0, ledgerOpeningCents: 1, maxWriteOffCents: 0 });
+  });
+
+  it("ignores inherited aliases and treats prototype keys as data", () => {
+    const row = Object.create({ total: 42, invoiceNo: "inherited" });
+    const input = JSON.parse('{"__proto__":{"ledger_rows":[{}]},"statement_rows":[{"__proto__":{"amount":1}}]}');
+    input.statement_rows.push(row);
+    const args = normalizeReconciliationArgs(input);
+    expect(args.ledgerLines).toBeUndefined();
+    for (const item of args.statementLines as any[]) {
+      expect(Object.getPrototypeOf(item)).toBeNull();
+      expect(item.amount).toBeUndefined();
+      expect(item.reference).toBeUndefined();
+    }
+    expect(() => normalizeReconciliationArgs({ statement: Object.create({ entries: rows }) })).toThrow();
+  });
+
+  it("preserves bracketed CSV headers and explicit lines over JSON in CSV", () => {
+    const statementCsv = "[Reference],Amount\nINV-42,125.09";
+    expect(normalizeReconciliationArgs({ statementCsv, ledgerLines: rows, ledgerCsv: "[null]" }))
+      .toMatchObject({ statementCsv, ledgerLines: [{ amountCents: 12509 }] });
+  });
+
   it.each([csv, markdown, "INV-42,125.09", "2026-03-31,INV-42,125.09"])("reads %s", input => {
     for (const parsed of [parseLedgerCsv(input), parseStatementCsv(input), extractStatementDeterministic(input)]) {
       expect(parsed.lines).toMatchObject([{ reference: "INV-42", amountCents: 12509 }]);
@@ -52,6 +85,8 @@ describe("reconciliation input normalization", () => {
     for (const tool of CLEARRECON_MCP_TOOLS) {
       expect(tool.inputSchema.properties).toMatchObject({
         statement_lines: { type: ["array", "string"], items: { properties: { invoice_number: {}, amount_cents: {} } } },
+        statement_rows: { items: { properties: { total: {}, amount_due: {}, invoiceNo: {}, voucher_no: {} } } },
+        ap_rows: {}, statement_opening: {}, ledgerOpening: {}, max_write_off: {},
         ledger_raw_text: {}, supplierStatement: {}, ap_ledger: {}, is_sample: {},
       });
     }
@@ -60,6 +95,21 @@ describe("reconciliation input normalization", () => {
 
 describe("POST /mcp reconciliation", () => {
   it.each([
+    { statement: { entries: [{ invoiceNo: "INV-42", total: "125.09" }] },
+      ledger: { invoices: [{ voucher_no: "INV-42", amount_due: 125.09 }] } },
+    { statement_rows: [{ invoice_no: "INV-42", net_amount: "125.09" }],
+      ap_rows: [{ doc_number: "INV-42", gross_amount: 125.09 }] },
+    { vendor_rows: [{ docNumber: "INV-42", total_amount: "125.09" }],
+      ledger_rows: [{ document_number: "INV-42", value: 125.09 }] },
+    { supplier_lines: [{ bill_number: "INV-42", balance: "125.09" }],
+      ap_lines: [{ bill_id: "INV-42", invoice_amount: 125.09 }] },
+    { statement: { items: [{ number: "INV-42", amountDue: "125.09" }] },
+      ledger: { records: [{ ref: "INV-42", balance: 999, credit: "125.09" }] } },
+    { supplier_csv: csv, ap_csv: csv },
+    { statementCsv: "  " + JSON.stringify(rows), ledgerCsv: JSON.stringify({ data: rows }) },
+    { statement: JSON.stringify({ invoices: rows }), ledger: JSON.stringify(rows) },
+    { statementLines: [{ ref: "INV-42", amountCents: 12509, total: 999 }],
+      ledgerLines: [{ ref: "INV-42", amount: "125.09", amount_due: 999 }] },
     { statement_csv: csv, ledger_csv: csv, vendor_name: "Supply Co" },
     { statement: text, ledger: text },
     { statement: "Invoice INV-42 125.09", ledger: "Bill INV-42 125.09" },
@@ -84,6 +134,18 @@ describe("POST /mcp reconciliation", () => {
       ledgerLines: [{ reference: "INV-42", payableDeltaCents: 12509 }],
     }]);
     expect(result.balanceProof).toMatchObject({ isPennyExact: true, targetGapCents: 0 });
+  });
+
+  it("uses decimal balances with wrapped rows on both tools", async () => {
+    const args = {
+      statementCsv: JSON.stringify({ entries: [{ invoiceNo: 42, total: "125.09" }] }),
+      ledger: { data: [{ voucher_no: 42, net_amount: 125.09 }] },
+      statement_opening: "0.29", ledgerOpening: 0.29,
+    };
+    expect((await call(args)).result.structuredContent.balanceProof).toMatchObject({
+      statementClosingCents: 12538, ledgerClosingCents: 12538,
+    });
+    expect((await call(args, "summarize_discrepancies")).result.structuredContent.isPennyExact).toBe(true);
   });
 
   it("preserves row details, balances, format and summary inputs", async () => {

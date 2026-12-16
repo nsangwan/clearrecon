@@ -38,7 +38,7 @@ const LINE_ITEM_JSON_SCHEMA = {
     vendorName: { type: "string", description: "Supplier name on this row." },
     id: { type: "string", description: "Unique row ID, e.g. row-42. Defaults to stmt-1 or led-1 by row position." },
     date: { type: "string", description: "Transaction date, e.g. 2026-03-31 or 31-Mar-2026. Defaults to 1970-01-01." },
-    reference: { type: "string", description: "Document reference for matching, e.g. INV-42. Defaults to STMT-1 or LED-1 by row position." },
+    reference: { type: ["string", "number"], description: "Document reference for matching, e.g. INV-42. Defaults to STMT-1 or LED-1 by row position." },
     type: {
       type: "string",
       enum: ["INVOICE", "CREDIT_NOTE", "PAYMENT"],
@@ -68,11 +68,14 @@ const LINE_ITEM_JSON_SCHEMA = {
 const shorthand = Object.entries(sideAliases).flatMap(([side, names]) =>
   names.map(name => [name, {
     type: ["string", "array", "object"],
-    description: `Supply ${side} CSV, text, rows, or an object containing rows or transactions.`,
+    description: `Supply ${side} CSV, text, rows, or a wrapper with rows, transactions, lines, entries, items, invoices, records or data.`,
   }])
 );
 
 const RECONCILIATION_INPUTS = {
+  statementOpening: { type: ["string", "number"], description: "Supplier opening balance in decimal units, e.g. 50.00. statementOpeningCents takes precedence." },
+  ledgerOpening: { type: ["string", "number"], description: "AP opening balance in decimal units, e.g. 50.00. ledgerOpeningCents takes precedence." },
+  maxWriteOff: { type: ["string", "number"], description: "Maximum write-off in decimal units, e.g. 15.00. maxWriteOffCents takes precedence." },
   statementOpeningCents: {
     type: "integer",
     description: "Supplier opening balance in cents, e.g. 5000 for $50. Defaults to the parsed balance or zero. Raw text extraction supplies its own balance.",
@@ -155,7 +158,7 @@ function readOnlyTool(title: string) {
   };
 }
 
-const exampleInvoice = { reference: "INV-1", amountCents: 100 };
+const exampleInvoice = { reference: "INV-1001", amount: "1250.00" };
 const exampleArgs = { isSample: true, statementLines: [exampleInvoice], ledgerLines: [exampleInvoice] };
 const wrappers = ["input", "data", "payload"];
 const wrapperSchemas = Object.fromEntries(wrappers.map(name => [name, {
@@ -207,7 +210,7 @@ function unwrapToolArgs(args: Record<string, unknown>) {
       if (!wrappers.includes(key)) fields[key] ??= value;
     }
     const current: Record<string, unknown> = layer;
-    layer = wrappers.map(key => current[key]).find(
+    layer = wrappers.filter(key => Object.hasOwn(current, key)).map(key => current[key]).find(
       (value): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
     );
   }
@@ -348,9 +351,8 @@ function invalidToolInput(
       "statementCsv | statementRawText | statementLines",
       "ledgerCsv | ledgerLines",
     ],
-    recommendedAction: summary
-      ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply statement and ledger rows with nonzero amounts."
-      : "Supply statement and ledger rows with a reference and a nonzero integer amountCents on each row.",
+    recommendedAction: (summary ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply" : "Supply")
+      + ' statement and ledger rows with a reference and a nonzero decimal amount, e.g. "1250.00". You can also use amountCents or debit/credit.',
     minimalExample: exampleArgs,
   };
   const message = [

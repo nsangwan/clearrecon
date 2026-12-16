@@ -5,15 +5,18 @@ import type { ApLedgerLine, StatementLineType, SupplierStatementLine } from "./t
 type Fields = Record<string, unknown>;
 
 export const inputAliases = {
-  statementCsv: ["statement_csv"],
+  statementCsv: ["statement_csv", "supplier_csv"],
   statementRawText: ["statement_raw_text", "statementText", "statement_text"],
-  statementLines: ["statement_lines"],
-  ledgerCsv: ["ledger_csv"],
+  statementLines: ["statement_lines", "statement_rows", "vendor_rows", "supplier_lines"],
+  ledgerCsv: ["ledger_csv", "ap_csv"],
   ledgerRawText: ["ledger_raw_text", "ledgerText", "ledger_text"],
-  ledgerLines: ["ledger_lines"],
+  ledgerLines: ["ledger_lines", "ledger_rows", "ap_rows", "ap_lines"],
   vendorName: ["vendor_name"],
   statementCutoffDate: ["statement_cutoff_date"],
   forceLedgerFormat: ["force_ledger_format"],
+  statementOpening: ["statement_opening"],
+  ledgerOpening: ["ledger_opening"],
+  maxWriteOff: ["max_write_off"],
   statementOpeningCents: ["statement_opening_cents"],
   ledgerOpeningCents: ["ledger_opening_cents"],
   maxWriteOffCents: ["max_write_off_cents"],
@@ -31,7 +34,14 @@ export const sideAliases = {
 
 export const lineAliases = {
   amountCents: ["amount_cents"],
-  reference: ["invoice_number", "invoice_id", "ref", "doc_ref"],
+  amount: [
+    "total", "total_amount", "net_amount", "gross_amount", "value",
+    "amount_due", "invoice_amount", "amountDue", "balance",
+  ],
+  reference: [
+    "invoice_number", "invoice_id", "ref", "doc_ref", "invoice_no", "invoiceNo",
+    "doc_number", "docNumber", "document_number", "bill_number", "bill_id", "voucher_no", "number",
+  ],
   date: ["doc_date", "posting_date"],
   vendorName: ["vendor_name"],
   credit: ["credit_amount"],
@@ -39,10 +49,10 @@ export const lineAliases = {
 };
 
 function canonicalize(input: Fields, aliases: Record<string, string[]>) {
-  const result = { ...input };
+  const result: Fields = Object.assign(Object.create(null), input);
   for (const [key, names] of Object.entries(aliases)) {
     for (const name of names) {
-      if (input[name] !== undefined) result[key] ??= input[name];
+      if (result[name] !== undefined) result[key] ??= result[name];
     }
   }
   return result;
@@ -51,14 +61,31 @@ function canonicalize(input: Fields, aliases: Record<string, string[]>) {
 function unwrapRows(value: unknown): unknown {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const wrapper = value as Fields;
-    return wrapper.rows ?? wrapper.transactions ?? wrapper.lines;
+    for (const key of ["rows", "transactions", "lines", "entries", "items", "invoices", "records", "data"]) {
+      if (Object.hasOwn(wrapper, key) && wrapper[key] != null) return wrapper[key];
+    }
+    throw new TypeError("Expected a row wrapper");
   }
   return value;
+}
+
+function tryJsonRows(text: unknown): unknown {
+  if (typeof text !== "string" || !/^\s*[\[{]/.test(text)) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Bracketed headers can still be valid CSV.
+    return undefined;
+  }
 }
 
 function normalizeRow(item: unknown): Fields {
   if (!item || typeof item !== "object" || Array.isArray(item)) throw new TypeError("Invalid row");
   const row = canonicalize(item as Fields, lineAliases);
+  // A running balance or other amount alias must not displace existing debit/credit columns.
+  if ((row.debit !== undefined || row.credit !== undefined) && !Object.hasOwn(item, "amount")) {
+    delete row.amount;
+  }
   if (typeof row.reference === "number") row.reference = String(row.reference);
   if (typeof row.amountCents === "string" && /^[+-]?\d+$/.test(row.amountCents.trim())) {
     row.amountCents = Number(row.amountCents);
@@ -80,13 +107,20 @@ function hasInput(value: unknown) {
 
 export function normalizeReconciliationArgs(input: Fields): Fields {
   const args = canonicalize(input, inputAliases);
+  for (const key of ["statementOpening", "ledgerOpening", "maxWriteOff"]) {
+    const value = args[key];
+    const cents = key + "Cents";
+    if (args[cents] != null || value == null) continue;
+    if (typeof value !== "number" && typeof value !== "string") throw new TypeError("Expected a decimal amount");
+    args[cents] = parseMoneyToCents(value);
+  }
   for (const [side, names] of Object.entries(sideAliases)) {
-    const shorthand = unwrapRows(names.map(name => args[name]).find(hasInput));
     const lines = side + "Lines";
     const csv = side + "Csv";
     const raw = side + "RawText";
     if (![args[lines], args[csv], args[raw]].some(hasInput)) {
-      if (typeof shorthand === "string" && !shorthand.trimStart().startsWith("[")) {
+      const shorthand = unwrapRows(names.map(name => args[name]).find(hasInput));
+      if (typeof shorthand === "string") {
         args[csv] = shorthand;
       } else if (shorthand != null) {
         args[lines] = shorthand;
@@ -100,9 +134,19 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
     if (![args.statementLines, args.statementCsv, args.statementRawText].some(hasInput)) args.statementLines = rows;
     else if (![args.ledgerLines, args.ledgerCsv, args.ledgerRawText].some(hasInput)) args.ledgerLines = rows;
   }
-  for (const key of ["statementLines", "ledgerLines"]) {
+  for (const side of Object.keys(sideAliases)) {
+    const key = side + "Lines";
+    const csv = side + "Csv";
     let items = unwrapRows(args[key]);
     if (typeof items === "string") items = items.trim() ? JSON.parse(items) : [];
+    if (!hasInput(items)) {
+      const decoded = tryJsonRows(args[csv]);
+      if (decoded !== undefined) {
+        items = decoded;
+        delete args[csv];
+      }
+    }
+    items = unwrapRows(items);
     if (items == null) continue;
     if (!Array.isArray(items)) throw new TypeError("Expected a row array");
     args[key] = items.map(normalizeRow);

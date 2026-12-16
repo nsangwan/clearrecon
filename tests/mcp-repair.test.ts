@@ -38,8 +38,8 @@ describe("MCP input repair", () => {
     expect(hint).toMatchObject({
       rule,
       missingOrInvalidFields: name === summarize ? ["reconciliationResult", ...fields] : fields,
-      recommendedAction: expect.stringMatching(/\S/),
-      minimalExample: { isSample: true },
+      recommendedAction: expect.stringContaining('decimal amount, e.g. "1250.00"'),
+      minimalExample: { isSample: true, statementLines: [{ reference: "INV-1001", amount: "1250.00" }] },
     });
 
     const retry = await call(reconcile, hint.minimalExample);
