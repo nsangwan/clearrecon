@@ -1,5 +1,5 @@
 import { POLAR_PRODUCT_ID, validatePolarLicense } from "./polar";
-import { extractUnstructuredStatement } from "./ai/extractor";
+import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
 import { ReconWorkspaceDO } from "./do/ReconWorkspaceDO";
 import {
@@ -9,8 +9,7 @@ import {
   type SupplierResponseNote,
 } from "./do/workspaceStore";
 import { DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS, DEMO_STATEMENT_CSV, isSampleInput } from "./engine/demo";
-import { parseMoneyToCents } from "./engine/money";
-import { normalizeDate, normalizeInvoiceRef } from "./engine/normalize";
+import { normalizeJsonLedgerLines, normalizeJsonStatementLines, normalizeReconciliationArgs, type RawLineInput } from "./engine/inputs";
 import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "./engine/reconcile";
 import type {
@@ -18,7 +17,6 @@ import type {
   CsvExportTarget,
   LedgerSourceFormat,
   ReconciliationResult,
-  StatementLineType,
   SupplierStatementLine,
 } from "./engine/types";
 import {
@@ -121,129 +119,6 @@ async function computeStatementFingerprint(
     .slice(0, 12)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-}
-
-interface RawLineInput {
-  id?: string;
-  date?: string;
-  reference?: string;
-  type?: string;
-  amount?: string | number;
-  amountCents?: number;
-  debit?: string | number;
-  credit?: string | number;
-  currency?: string;
-  description?: string;
-}
-
-function normalizeJsonStatementLines(
-  items: RawLineInput[],
-  defaultCurrency: string
-): SupplierStatementLine[] {
-  const out: SupplierStatementLine[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    let amountCents = 0;
-    let signedHint = 1;
-    if (typeof it.amountCents === "number" && Number.isFinite(it.amountCents)) {
-      amountCents = Math.abs(Math.trunc(it.amountCents));
-      signedHint = it.amountCents < 0 ? -1 : 1;
-    } else if (it.debit !== undefined || it.credit !== undefined) {
-      const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;
-      const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
-      amountCents = Math.abs(dr - cr);
-      signedHint = dr >= cr ? 1 : -1;
-    } else if (it.amount !== undefined) {
-      const parsed = parseMoneyToCents(it.amount);
-      amountCents = Math.abs(parsed);
-      signedHint = parsed < 0 ? -1 : 1;
-    }
-    if (amountCents === 0) continue;
-
-    const rawType = (it.type || "").toUpperCase();
-    const reference = (it.reference || `STMT-${i + 1}`).trim();
-    const type: StatementLineType =
-      rawType === "CREDIT_NOTE"
-        ? "CREDIT_NOTE"
-        : rawType === "PAYMENT"
-          ? "PAYMENT"
-          : rawType === "INVOICE"
-            ? "INVOICE"
-            : signedHint < 0
-              ? /^(?:CN|CRN)/i.test(reference)
-                ? "CREDIT_NOTE"
-                : "PAYMENT"
-              : "INVOICE";
-    const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
-
-    out.push({
-      id: it.id || `stmt-${i + 1}`,
-      date: normalizeDate(it.date),
-      reference,
-      normalizedRef: normalizeInvoiceRef(reference),
-      type,
-      amountCents,
-      payableDeltaCents,
-      currency: (it.currency || defaultCurrency).toUpperCase(),
-      description: it.description,
-    });
-  }
-  return out;
-}
-
-function normalizeJsonLedgerLines(
-  items: RawLineInput[],
-  defaultCurrency: string
-): ApLedgerLine[] {
-  const out: ApLedgerLine[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    let amountCents = 0;
-    let signedHint = 1;
-    if (typeof it.amountCents === "number" && Number.isFinite(it.amountCents)) {
-      amountCents = Math.abs(Math.trunc(it.amountCents));
-      signedHint = it.amountCents < 0 ? -1 : 1;
-    } else if (it.amount !== undefined) {
-      const parsed = parseMoneyToCents(it.amount);
-      amountCents = Math.abs(parsed);
-      signedHint = parsed < 0 ? -1 : 1;
-    } else if (it.credit !== undefined || it.debit !== undefined) {
-      const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
-      const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;
-      amountCents = Math.abs(cr - dr);
-      signedHint = cr >= dr ? 1 : -1;
-    }
-    if (amountCents === 0) continue;
-
-    const rawType = (it.type || "").toUpperCase();
-    const reference = (it.reference || `LED-${i + 1}`).trim();
-    const type: StatementLineType =
-      rawType === "CREDIT_NOTE"
-        ? "CREDIT_NOTE"
-        : rawType === "PAYMENT"
-          ? "PAYMENT"
-          : rawType === "INVOICE"
-            ? "INVOICE"
-            : signedHint < 0
-              ? /^(?:CN|CRN|DN)/i.test(reference)
-                ? "CREDIT_NOTE"
-                : "PAYMENT"
-              : "INVOICE";
-    const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
-
-    out.push({
-      id: it.id || `led-${i + 1}`,
-      date: normalizeDate(it.date),
-      reference,
-      normalizedRef: normalizeInvoiceRef(reference),
-      type,
-      amountCents,
-      payableDeltaCents,
-      currency: (it.currency || defaultCurrency).toUpperCase(),
-      description: it.description,
-    });
-  }
-  return out;
 }
 
 function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>, provider: "polar" | "dodo"): string | null {
@@ -553,7 +428,13 @@ const router = {
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/reconcile") {
         const rawBody = await readBoundedText(request);
-        const body = JSON.parse(rawBody || "{}") as {
+        let normalized;
+        try {
+          normalized = normalizeReconciliationArgs(JSON.parse(rawBody || "{}"));
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid JSON or reconciliation rows." }, 400);
+        }
+        const body = normalized as {
           vendorName?: string;
           currency?: string;
           statementCutoffDate?: string;
@@ -624,7 +505,7 @@ const router = {
         if (Array.isArray(body.ledgerLines) && body.ledgerLines.length > 0) {
           ledgerLines = normalizeJsonLedgerLines(body.ledgerLines, currency);
         } else if (typeof body.ledgerCsv === "string" && body.ledgerCsv.trim() !== "") {
-          const parsedLed = parseLedgerCsv(body.ledgerCsv, body.forceLedgerFormat, currency);
+          const parsedLed = parseLedgerInput(body.ledgerCsv, body.forceLedgerFormat, currency);
           ledgerLines = parsedLed.lines;
           detectedLedgerFormat = parsedLed.format;
           if (body.ledgerOpeningCents === undefined) {

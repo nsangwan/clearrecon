@@ -15,6 +15,16 @@ export function parseDelimitedTable(rawText: string): string[][] {
   const cleaned = rawText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (!cleaned.trim()) return [];
 
+  // A Markdown alignment row distinguishes pipe tables from pipes in CSV descriptions.
+  const table = cleaned.trim().split("\n");
+  const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+  if (table[0].includes("|") && table[1]?.includes("|")) {
+    const alignment = cells(table[1]);
+    if (alignment.length >= 2 && alignment.every(c => /^:?-+:?$/.test(c))) {
+      return [cells(table[0]), ...table.slice(2).filter(line => line.includes("|")).map(cells)];
+    }
+  }
+
   const delimiter = detectDelimiter(cleaned);
   const rows: string[][] = [];
   let currentRow: string[] = [];
@@ -58,6 +68,21 @@ export function parseDelimitedTable(rawText: string): string[][] {
     }
   }
 
+  return rows;
+}
+
+function transactionTable(text: string): string[][] {
+  const rows = parseDelimitedTable(text);
+  // A single headerless transaction must have an unambiguous reference and amount.
+  if (rows.length === 1) {
+    const row = rows[0];
+    const dated = row.length === 3 && /^\d{4}-\d{2}-\d{2}$/.test(row[0]);
+    if ((dated || row.length === 2) &&
+        /^[A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*$/.test(row[row.length - 2]) &&
+        /^[+-]?[$£€₹]?\d+(?:\.\d{1,2})?$/.test(row[row.length - 1])) {
+      rows.unshift(dated ? ["Date", "Reference", "Amount"] : ["Reference", "Amount"]);
+    }
+  }
   return rows;
 }
 
@@ -301,7 +326,7 @@ export function parseLedgerCsv(
   defaultCurrency = "USD"
 ): ParsedLedgerResult {
   const warnings: string[] = [];
-  const rows = parseDelimitedTable(csvText);
+  const rows = transactionTable(csvText);
   if (rows.length < 2) {
     return {
       format: forceFormat ?? "GENERIC_CSV",
@@ -500,7 +525,7 @@ export function parseStatementCsv(
   defaultCurrency = "USD"
 ): ParsedStatementResult {
   const warnings: string[] = [];
-  const rows = parseDelimitedTable(csvText);
+  const rows = transactionTable(csvText);
   if (rows.length < 2) {
     return {
       lines: [],

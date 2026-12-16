@@ -1,10 +1,12 @@
 import registry from "../../server.json";
 import { proUpgrade } from "../pro";
-import { extractStatementDeterministic } from "../ai/extractor";
+import { extractStatementDeterministic, parseLedgerInput } from "../ai/extractor";
 import { formatCents } from "../engine/money";
-import { parseMoneyToCents } from "../engine/money";
-import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
-import { parseLedgerCsv, parseStatementCsv } from "../engine/parsers";
+import {
+  inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
+  normalizeJsonStatementLines, normalizeJsonLedgerLines, type RawLineInput,
+} from "../engine/inputs";
+import { parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
 import { isSampleInput } from "../engine/demo";
 import { emitRun, OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
@@ -13,29 +15,27 @@ import type {
   CsvExportTarget,
   LedgerSourceFormat,
   ReconciliationResult,
-  StatementLineType,
   SupplierStatementLine,
   VendorRule,
 } from "../engine/types";
 
 export const CLEARRECON_MCP_PROTOCOL_VERSION = "2025-03-26";
 
-export interface RawMcpLineInput {
-  id?: string;
-  date?: string;
-  reference?: string;
-  type?: string;
-  amount?: string | number;
-  amountCents?: number;
-  debit?: string | number;
-  credit?: string | number;
-  currency?: string;
-  description?: string;
+export type RawMcpLineInput = RawLineInput;
+
+function withAliases(properties: Record<string, object>, aliases: Record<string, string[]>) {
+  const expanded = { ...properties };
+  for (const [canonical, names] of Object.entries(aliases)) {
+    if (!properties[canonical]) continue;
+    for (const name of names) expanded[name] = { ...properties[canonical], description: `Alias for ${canonical}.` };
+  }
+  return expanded;
 }
 
 const LINE_ITEM_JSON_SCHEMA = {
   type: "object",
-  properties: {
+  properties: withAliases({
+    vendorName: { type: "string", description: "Supplier name on this row." },
     id: { type: "string", description: "Unique row ID, e.g. row-42. Defaults to stmt-1 or led-1 by row position." },
     date: { type: "string", description: "Transaction date, e.g. 2026-03-31 or 31-Mar-2026. Defaults to 1970-01-01." },
     reference: { type: "string", description: "Document reference for matching, e.g. INV-42. Defaults to STMT-1 or LED-1 by row position." },
@@ -62,10 +62,41 @@ const LINE_ITEM_JSON_SCHEMA = {
     },
     currency: { type: "string", description: "ISO 4217 row currency, e.g. INR. Defaults to the reconciliation currency." },
     description: { type: "string", description: "Optional transaction memo, e.g. March freight charges." },
-  },
+  }, lineAliases),
 };
 
+const shorthand = Object.entries(sideAliases).flatMap(([side, names]) =>
+  names.map(name => [name, {
+    type: ["string", "array", "object"],
+    description: `Supply ${side} CSV, text, rows, or an object containing rows or transactions.`,
+  }])
+);
+
 const RECONCILIATION_INPUTS = {
+  statementOpeningCents: {
+    type: "integer",
+    description: "Supplier opening balance in cents, e.g. 5000 for $50. Defaults to the parsed balance or zero. Raw text extraction supplies its own balance.",
+  },
+  ledgerOpeningCents: {
+    type: "integer",
+    description: "AP opening balance in cents, e.g. 5000 for $50. Defaults to the CSV balance or zero.",
+  },
+  maxWriteOffCents: {
+    type: "integer",
+    description: "Maximum fee in cents to classify as a write-off, e.g. 1500 for $15. Defaults to zero (disabled).",
+  },
+  writeOffAccount: {
+    type: "string",
+    description: "Optional GL expense account for auto-written-off bank fees (default: 'Bank Charges').",
+  },
+  cutoffIgnoreDays: {
+    type: "integer",
+    description: "Days around statementCutoffDate to flag payments in transit, e.g. 3. Defaults to zero (disabled).",
+  },
+  ...Object.fromEntries(shorthand),
+  rows: { type: ["array", "string"], description: "Statement rows, or ledger rows when a statement is supplied." },
+  transactions: { type: ["array", "string"], description: "Alias for rows." },
+  ledgerRawText: { type: "string", description: "AP text, e.g. 2026-03-31 INV-42 125.00 Cr. Used when ledgerCsv is empty." },
   isSample: {
     type: "boolean",
     description: "Set true for synthetic examples and test data to count the run as a sample.",
@@ -100,14 +131,14 @@ const RECONCILIATION_INPUTS = {
     description: "AP ledger CSV or TSV with headers, e.g. a TallyPrime export with Date,Reference,Debit,Credit. Used when ledgerLines is empty.",
   },
   statementLines: {
-    type: "array",
+    type: ["array", "string"],
     items: LINE_ITEM_JSON_SCHEMA,
-    description: "Supplier rows with amountCents, debit/credit or amount, in that priority order. Nonempty arrays override statementCsv and statementRawText.",
+    description: "Supplier rows (array or JSON string) with amountCents, debit/credit or amount, in that priority order. Nonempty arrays override statementCsv and statementRawText.",
   },
   ledgerLines: {
-    type: "array",
+    type: ["array", "string"],
     items: LINE_ITEM_JSON_SCHEMA,
-    description: "AP rows with amountCents, amount or debit/credit, in that priority order. Nonempty arrays override ledgerCsv.",
+    description: "AP rows (array or JSON string) with amountCents, amount or debit/credit, in that priority order. Nonempty arrays override ledgerCsv.",
   },
 };
 
@@ -132,29 +163,7 @@ export const CLEARRECON_MCP_TOOLS = [
       "Runs ClearRecon's 100% deterministic 5-pass integer-cent reconciliation engine comparing a supplier statement (CSV/TSV, unstructured text, or JSON lines) against an Accounts Payable ledger from TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, or Generic CSV. Proves closing balance gap to $0.00 unexplained drift and classifies missing invoices, duplicate charges, unapplied credits, bank wire fees, typo references, split remittances, and payments in transit.",
     inputSchema: {
       type: "object",
-      properties: {
-        ...RECONCILIATION_INPUTS,
-        statementOpeningCents: {
-          type: "integer",
-          description: "Supplier opening balance in cents, e.g. 5000 for $50. Defaults to the parsed balance or zero. Raw text extraction supplies its own balance.",
-        },
-        ledgerOpeningCents: {
-          type: "integer",
-          description: "AP opening balance in cents, e.g. 5000 for $50. Defaults to the CSV balance or zero.",
-        },
-        maxWriteOffCents: {
-          type: "integer",
-          description: "Maximum fee in cents to classify as a write-off, e.g. 1500 for $15. Defaults to zero (disabled).",
-        },
-        writeOffAccount: {
-          type: "string",
-          description: "Optional GL expense account for auto-written-off bank fees (default: 'Bank Charges').",
-        },
-        cutoffIgnoreDays: {
-          type: "integer",
-          description: "Days around statementCutoffDate to flag payments in transit, e.g. 3. Defaults to zero (disabled).",
-        },
-      },
+      properties: withAliases(RECONCILIATION_INPUTS, inputAliases),
     },
   },
   {
@@ -164,7 +173,7 @@ export const CLEARRECON_MCP_TOOLS = [
       "Summarizes AP reconciliation discrepancies from either a ReconciliationResult object or raw supplier statement + AP ledger inputs. Returns the penny-verified Balance Proof equation, categorized action buckets (missing supplier invoices needing PDF copies, duplicate charges to reject, unapplied credit notes, wire/FX variances, payments in transit), a ready-to-send vendor AR follow-up email draft, and an ERP adjustment CSV (TALLY, XERO, or QUICKBOOKS_ONLINE).",
     inputSchema: {
       type: "object",
-      properties: {
+      properties: withAliases({
         reconciliationResult: {
           type: "object",
           description: "Full result object from reconcile_vendor_statement, including balanceProof. When provided, replaces raw statement and ledger inputs.",
@@ -175,120 +184,10 @@ export const CLEARRECON_MCP_TOOLS = [
           enum: ["XERO", "QUICKBOOKS_ONLINE", "TALLY"],
           description: "Target accounting system format for the generated adjustment CSV (default: matches detected ledger format or 'XERO').",
         },
-      },
+      }, inputAliases),
     },
   },
 ];
-
-function normalizeMcpStatementLines(
-  items: RawMcpLineInput[],
-  defaultCurrency: string
-): SupplierStatementLine[] {
-  const out: SupplierStatementLine[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    let amountCents = 0;
-    let signedHint = 1;
-    if (typeof it.amountCents === "number" && Number.isFinite(it.amountCents)) {
-      amountCents = Math.abs(Math.trunc(it.amountCents));
-      signedHint = it.amountCents < 0 ? -1 : 1;
-    } else if (it.debit !== undefined || it.credit !== undefined) {
-      const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;
-      const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
-      amountCents = Math.abs(dr - cr);
-      signedHint = dr >= cr ? 1 : -1;
-    } else if (it.amount !== undefined) {
-      const parsed = parseMoneyToCents(it.amount);
-      amountCents = Math.abs(parsed);
-      signedHint = parsed < 0 ? -1 : 1;
-    }
-    if (amountCents === 0) continue;
-
-    const rawType = (it.type || "").toUpperCase();
-    const reference = (it.reference || `STMT-${i + 1}`).trim();
-    const type: StatementLineType =
-      rawType === "CREDIT_NOTE"
-        ? "CREDIT_NOTE"
-        : rawType === "PAYMENT"
-          ? "PAYMENT"
-          : rawType === "INVOICE"
-            ? "INVOICE"
-            : signedHint < 0
-              ? /^(?:CN|CRN)/i.test(reference)
-                ? "CREDIT_NOTE"
-                : "PAYMENT"
-              : "INVOICE";
-    const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
-
-    out.push({
-      id: it.id || `stmt-${i + 1}`,
-      date: normalizeDate(it.date),
-      reference,
-      normalizedRef: normalizeInvoiceRef(reference),
-      type,
-      amountCents,
-      payableDeltaCents,
-      currency: (it.currency || defaultCurrency).toUpperCase(),
-      description: it.description,
-    });
-  }
-  return out;
-}
-
-function normalizeMcpLedgerLines(
-  items: RawMcpLineInput[],
-  defaultCurrency: string
-): ApLedgerLine[] {
-  const out: ApLedgerLine[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    let amountCents = 0;
-    let signedHint = 1;
-    if (typeof it.amountCents === "number" && Number.isFinite(it.amountCents)) {
-      amountCents = Math.abs(Math.trunc(it.amountCents));
-      signedHint = it.amountCents < 0 ? -1 : 1;
-    } else if (it.amount !== undefined) {
-      const parsed = parseMoneyToCents(it.amount);
-      amountCents = Math.abs(parsed);
-      signedHint = parsed < 0 ? -1 : 1;
-    } else if (it.credit !== undefined || it.debit !== undefined) {
-      const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
-      const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;
-      amountCents = Math.abs(cr - dr);
-      signedHint = cr >= dr ? 1 : -1;
-    }
-    if (amountCents === 0) continue;
-
-    const rawType = (it.type || "").toUpperCase();
-    const reference = (it.reference || `LED-${i + 1}`).trim();
-    const type: StatementLineType =
-      rawType === "CREDIT_NOTE"
-        ? "CREDIT_NOTE"
-        : rawType === "PAYMENT"
-          ? "PAYMENT"
-          : rawType === "INVOICE"
-            ? "INVOICE"
-            : signedHint < 0
-              ? /^(?:CN|CRN|DN)/i.test(reference)
-                ? "CREDIT_NOTE"
-                : "PAYMENT"
-              : "INVOICE";
-    const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
-
-    out.push({
-      id: it.id || `led-${i + 1}`,
-      date: normalizeDate(it.date),
-      reference,
-      normalizedRef: normalizeInvoiceRef(reference),
-      type,
-      amountCents,
-      payableDeltaCents,
-      currency: (it.currency || defaultCurrency).toUpperCase(),
-      description: it.description,
-    });
-  }
-  return out;
-}
 
 function parseReconciliationInputs(args: Record<string, unknown>) {
   const currency =
@@ -310,7 +209,7 @@ function parseReconciliationInputs(args: Record<string, unknown>) {
   const warnings: string[] = [];
 
   if (Array.isArray(args.statementLines) && args.statementLines.length > 0) {
-    statementLines = normalizeMcpStatementLines(args.statementLines as RawMcpLineInput[], currency);
+    statementLines = normalizeJsonStatementLines(args.statementLines as RawMcpLineInput[], currency);
   } else if (typeof args.statementCsv === "string" && args.statementCsv.trim() !== "") {
     const parsedStmt = parseStatementCsv(args.statementCsv, currency);
     statementLines = parsedStmt.lines;
@@ -330,9 +229,9 @@ function parseReconciliationInputs(args: Record<string, unknown>) {
   }
 
   if (Array.isArray(args.ledgerLines) && args.ledgerLines.length > 0) {
-    ledgerLines = normalizeMcpLedgerLines(args.ledgerLines as RawMcpLineInput[], currency);
+    ledgerLines = normalizeJsonLedgerLines(args.ledgerLines as RawMcpLineInput[], currency);
   } else if (typeof args.ledgerCsv === "string" && args.ledgerCsv.trim() !== "") {
-    const parsedLed = parseLedgerCsv(args.ledgerCsv, forceFormat, currency);
+    const parsedLed = parseLedgerInput(args.ledgerCsv, forceFormat, currency);
     ledgerLines = parsedLed.lines;
     detectedLedgerFormat = parsedLed.format;
     if (args.ledgerOpeningCents === undefined) {
@@ -403,12 +302,17 @@ function invalidToolInput(
   onOpsEvent?: (event: OpsEventPayload) => void
 ) {
   const summary = tool === "summarize_discrepancies";
-  const message = summary
-    ? "Provide either 'reconciliationResult' (from reconcile_vendor_statement) or valid statement + ledger inputs."
-    : "Provide supplier statement data (statementCsv, statementRawText, or statementLines) and/or AP ledger data (ledgerCsv or ledgerLines).";
+  const acceptedFields = [
+    ...(summary ? ["reconciliationResult", "reconciliation_result"] : []),
+    "statementLines", "statementCsv", "statementRawText", "ledgerLines", "ledgerCsv", "ledgerRawText",
+    ...inputAliases.statementLines, ...inputAliases.statementCsv, ...inputAliases.statementRawText,
+    ...inputAliases.ledgerLines, ...inputAliases.ledgerCsv, ...inputAliases.ledgerRawText,
+    ...sideAliases.statement, ...sideAliases.ledger, "rows", "transactions",
+  ];
   const invoice = { reference: "INV-1", amountCents: 100 };
   const repairHint = {
     rule,
+    acceptedFields,
     missingOrInvalidFields: [
       ...(summary ? ["reconciliationResult"] : []),
       "statementCsv | statementRawText | statementLines",
@@ -419,17 +323,22 @@ function invalidToolInput(
       : "Supply statement and ledger rows with a reference and a nonzero integer amountCents on each row.",
     minimalExample: { isSample: true, statementLines: [invoice], ledgerLines: [invoice] },
   };
+  const message = [
+    `${rule}. ${repairHint.recommendedAction}`,
+    `Accepted fields include ${acceptedFields.join(", ")}.`,
+    `Example arguments\n${JSON.stringify(repairHint.minimalExample)}`,
+  ].join(" ");
   onOpsEvent?.({
     app: OPS_APP,
     kind: "friction",
     route: "/mcp",
     category: "verifier_fail",
     rule,
-    message: sanitizeOpsMessage(message),
+    message: sanitizeOpsMessage(repairHint.recommendedAction),
   });
   return {
     status: 200,
-    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { repairHint } } },
+    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { isError: true, repairHint } } },
   };
 }
 
@@ -666,7 +575,7 @@ export async function handleClearReconMcpPost(
         ? (payload.params as Record<string, unknown>)
         : {};
     const toolName = typeof params.name === "string" ? params.name : "";
-    const args =
+    const rawArgs =
       typeof params.arguments === "object" && params.arguments !== null
         ? (params.arguments as Record<string, unknown>)
         : {};
@@ -678,6 +587,15 @@ export async function handleClearReconMcpPost(
       route: "/mcp",
       context: toolName || "unknown",
     });
+
+    let args = rawArgs;
+    if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
+      try {
+        args = normalizeReconciliationArgs(rawArgs);
+      } catch {
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
+      }
+    }
 
     if (toolName === "reconcile_vendor_statement") {
       const outcome = runDeterministicReconcileFromArgs(args);

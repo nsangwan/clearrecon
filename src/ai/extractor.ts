@@ -1,7 +1,7 @@
 import { parseMoneyToCents, parseMoneyWithDrCr } from "../engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
-import { parseStatementCsv } from "../engine/parsers";
-import type { StatementLineType, SupplierStatementLine } from "../engine/types";
+import { parseLedgerCsv, parseStatementCsv, type ParsedLedgerResult } from "../engine/parsers";
+import type { LedgerSourceFormat, StatementLineType, SupplierStatementLine } from "../engine/types";
 
 export interface ExtractedStatementPayload {
   vendorName?: string;
@@ -56,7 +56,7 @@ function inferCutoffFromText(rawText: string): string | undefined {
   return undefined;
 }
 
-function extractOpeningAndClosingTotals(rawText: string): {
+function extractOpeningAndClosingTotals(rawText: string, ledger: boolean): {
   openingCents: number;
   closingCents?: number;
 } {
@@ -69,7 +69,7 @@ function extractOpeningAndClosingTotals(rawText: string): {
   if (openMatch && openMatch[1]) {
     try {
       const parsed = parseMoneyWithDrCr(openMatch[1]);
-      openingCents = parsed.drCr === "CR" ? -Math.abs(parsed.cents) : parsed.cents;
+      openingCents = parsed.drCr === (ledger ? "DR" : "CR") ? -Math.abs(parsed.cents) : parsed.cents;
     } catch {
       openingCents = 0;
     }
@@ -81,7 +81,7 @@ function extractOpeningAndClosingTotals(rawText: string): {
   if (closeMatch && closeMatch[1]) {
     try {
       const parsed = parseMoneyWithDrCr(closeMatch[1]);
-      closingCents = parsed.drCr === "CR" && parsed.cents > 0 ? -parsed.cents : parsed.cents;
+      closingCents = parsed.drCr === (ledger ? "DR" : "CR") && parsed.cents > 0 ? -parsed.cents : parsed.cents;
     } catch {
       closingCents = undefined;
     }
@@ -97,10 +97,34 @@ export function extractStatementDeterministic(
   rawText: string,
   defaultCurrency = "USD"
 ): ExtractedStatementPayload {
+  return extractTransactions(rawText, defaultCurrency, false);
+}
+
+export function parseLedgerInput(
+  text: string,
+  format?: LedgerSourceFormat,
+  currency = "USD"
+): ParsedLedgerResult {
+  const parsed = parseLedgerCsv(text, format, currency);
+  if (parsed.lines.length) return parsed;
+
+  const extracted = extractTransactions(text, currency, true);
+  if (!extracted.lines.length) return parsed;
+  return {
+    format: parsed.format,
+    openingBalanceCents: extracted.openingBalanceCents,
+    warnings: extracted.warnings,
+    lines: extracted.lines.map(({ debitCents, creditCents, ...line }, i) => ({
+      ...line, id: `led-${i + 1}`, sourceFormat: parsed.format,
+    })),
+  };
+}
+
+function extractTransactions(rawText: string, defaultCurrency: string, ledger: boolean): ExtractedStatementPayload {
   const currency = inferCurrencyFromText(rawText, defaultCurrency);
   const vendorName = inferVendorFromText(rawText);
   const statementCutoffDate = inferCutoffFromText(rawText);
-  const { openingCents, closingCents } = extractOpeningAndClosingTotals(rawText);
+  const { openingCents, closingCents } = extractOpeningAndClosingTotals(rawText, ledger);
 
   // Check if input is actually delimited CSV or TSV first
   const nonEmptyLines = rawText
@@ -108,7 +132,7 @@ export function extractStatementDeterministic(
     .map((l) => l.trim())
     .filter(Boolean);
   const commaOrTabRich = nonEmptyLines.filter((l) => l.includes(",") || l.includes("\t"));
-  if (commaOrTabRich.length >= 2) {
+  if (!ledger && (commaOrTabRich.length >= 2 || nonEmptyLines[0]?.includes("|") || nonEmptyLines.length === 1)) {
     const csvParsed = parseStatementCsv(rawText, currency);
     if (csvParsed.lines.length > 0) {
       const open = csvParsed.openingBalanceCents || openingCents;
@@ -153,22 +177,30 @@ export function extractStatementDeterministic(
     }
 
     const dm = rawLine.match(datePrefixRegex);
-    if (!dm) continue;
+    // Accept compact reference/amount pairs without treating prose or totals as rows.
+    const compact = (dm?.[2] ?? rawLine).match(
+      /^(?:(Invoice|Bill|Payment|Credit Note)\s+)?([A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*)\s+([+-]?\(?[$£€₹]?\d+(?:,\d{2,3})*(?:\.\d{1,2})?\)?(?:\s+(?:DR|CR)\.?)?)$/i
+    );
+    if (!dm && !compact) continue;
+    const normDate = normalizeDate(dm?.[1]);
+    if (dm && normDate === "1970-01-01") continue;
 
-    const normDate = normalizeDate(dm[1]);
-    if (normDate === "1970-01-01") continue;
-
-    let rest = dm[2].trim();
+    let rest = dm?.[2].trim() ?? rawLine;
 
     // Extract trailing monetary token (e.g. "$1,250.00 DR", "-$1,130.00 CR", "($195.00)", "485.00")
     // If line has a running balance at the very end (two trailing monetary amounts), inspect last 1-2 amounts
     const amountRegex =
       /([+-]?\(?[$£€₹]?\s*\d[\d,]*(?:\.\d{2})\)?(?:\s*(?:DR|CR)\.?)?)\s*$/i;
-    const trailingMatch = rest.match(amountRegex);
-    if (!trailingMatch) continue;
-
-    const amountToken = trailingMatch[1].trim();
-    rest = rest.slice(0, trailingMatch.index).trim();
+    let amountToken: string;
+    if (compact) {
+      amountToken = compact[3];
+      rest = compact[2];
+    } else {
+      const trailingMatch = rest.match(amountRegex);
+      if (!trailingMatch) continue;
+      amountToken = trailingMatch[1].trim();
+      rest = rest.slice(0, trailingMatch.index).trim();
+    }
 
     // Check if there was a second-to-last monetary column (meaning last column was Running Balance!)
     const secondAmountMatch = rest.match(
@@ -198,7 +230,7 @@ export function extractStatementDeterministic(
     const typeKeywordMatch = remainder.match(
       /^(Tax\s+Invoice|Invoice|Credit\s+Note|Credit\s+Memo|Debit\s+Note|Payment|Remittance|Wire|Bill)\b\s*[-:—]?\s*/i
     );
-    let explicitType = "";
+    let explicitType = compact?.[1]?.toUpperCase() ?? "";
     if (typeKeywordMatch) {
       explicitType = typeKeywordMatch[1].toUpperCase();
       remainder = remainder.slice(typeKeywordMatch[0].length).trim();
@@ -217,7 +249,7 @@ export function extractStatementDeterministic(
       /^(?:PMT|PAY|WIRE|ACH|CHQ|REM)[-_#\d]/i.test(reference)
     ) {
       type = "PAYMENT";
-    } else if (parsedAmt.drCr === "CR" || parsedAmt.cents < 0) {
+    } else if (parsedAmt.drCr === (ledger ? "DR" : "CR") || parsedAmt.cents < 0) {
       type = /^(?:CN|CRN|CM)/i.test(reference) ? "CREDIT_NOTE" : "PAYMENT";
     } else {
       type = "INVOICE";
