@@ -1,4 +1,6 @@
 import { POLAR_PRODUCT_ID, validatePolarLicense } from "./polar";
+import { getPublicConfig } from "./pro";
+import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
 import { ReconWorkspaceDO } from "./do/ReconWorkspaceDO";
@@ -53,7 +55,7 @@ export { ReconWorkspaceDO };
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, X-PiStack-Sample, Authorization, Mcp-Session-Id",
+  "Access-Control-Allow-Headers": "Content-Type, X-Workspace-Id, X-PiStack-Sample, X-PiStack-Internal, Authorization, Mcp-Session-Id",
 };
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -327,6 +329,23 @@ const router = {
           engine: "5-pass-deterministic-integer-cents",
           timestamp: new Date().toISOString(),
         });
+      }
+
+      if (pathname === "/api/v1/config") {
+        if (method !== "GET") {
+          return jsonResponse({ ok: false, error: "Use GET for /api/v1/config." }, 405, {
+            "Cache-Control": "no-store",
+          });
+        }
+        return jsonResponse(getPublicConfig(env), 200, { "Cache-Control": "no-store" });
+      }
+
+      if (pathname === "/api/v1/intent") {
+        return handleIntentRequest(request, env, ctx, CORS_HEADERS);
+      }
+
+      if (pathname === "/api/v1/lead") {
+        return handleLeadRequest(request, env, ctx, CORS_HEADERS);
       }
 
       if (method === "GET" && pathname === "/api/v1/workspace") {

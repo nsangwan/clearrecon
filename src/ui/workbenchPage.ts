@@ -637,6 +637,22 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       opacity: 1;
     }
 
+    #checkout-success-banner {
+      margin-block-end: 0.9rem;
+      padding: 0.95rem 1.15rem;
+      border-radius: var(--radius);
+      background: var(--emerald-bg);
+      border: 1px solid var(--emerald-border);
+      color: var(--ink);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    #checkout-success-banner[hidden] { display: none; }
+    #checkout-success-banner p { margin: 0.2rem 0 0; font-size: 0.88rem; color: var(--ink-muted); }
+
     #license {
       margin-block-end: 1rem;
       font-size: .9rem;
@@ -702,6 +718,14 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           `<button type="button" class="btn btn-emerald" data-preset="${key}">Run ${ledger.label} Sample${key === "tally" ? " (5 discrepancies)" : ""}</button>`
         ).join("")}
       </div>
+    </section>
+
+    <section id="checkout-success-banner" role="status" aria-live="polite" hidden>
+      <div>
+        <strong style="color:var(--emerald);font-size:0.96rem">ClearRecon Pro payment received</strong>
+        <p>Check your Polar receipt email for your license key (<code>CRCN-...</code>) and paste it below to unlock unlimited monthly reconciliations on this workspace.</p>
+      </div>
+      <button type="button" id="checkout-success-dismiss" class="btn">Dismiss</button>
     </section>
 
     <details id="license">
@@ -1482,6 +1506,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           document.getElementById('dispute-open-link').href = shareUrl;
           disputeDlg.showModal();
           setStatus('Shareable supplier dispute packet created and penny-verified: ' + shareUrl, 'ok');
+          showExportUpgrade('dispute-packet', currentResult);
         } catch (err) {
           setStatus('Failed to create dispute packet: ' + (err && err.message ? err.message : String(err)), 'error');
         }
@@ -1517,6 +1542,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           a.remove();
           URL.revokeObjectURL(dlUrl);
           setStatus('Downloaded ' + target + ' missing-bills and variance adjustment CSV.', 'ok');
+          showExportUpgrade(target, currentResult);
         } catch (err) {
           setStatus('CSV download failed: ' + (err && err.message ? err.message : String(err)), 'error');
         }
@@ -1596,10 +1622,18 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           .catch(() => {}); // Reconciliation also refreshes the plan.
       }
 
+      const checkoutSuccessBanner = document.getElementById('checkout-success-banner');
+      const checkoutSuccessDismiss = document.getElementById('checkout-success-dismiss');
+      if (checkoutSuccessDismiss && checkoutSuccessBanner) {
+        checkoutSuccessDismiss.addEventListener('click', () => {
+          checkoutSuccessBanner.hidden = true;
+        });
+      }
       const license = document.getElementById('license');
       const licenseKey = document.getElementById('license-key');
       const licenseStatus = document.getElementById('license-status');
       if (params.get('checkout') === 'success') {
+        if (checkoutSuccessBanner) checkoutSuccessBanner.hidden = false;
         license.open = true;
         licenseKey.focus();
       }

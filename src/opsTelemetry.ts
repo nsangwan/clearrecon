@@ -15,7 +15,7 @@ export type OpsEventPayload =
   | {
       app: string;
       kind: "funnel";
-      stage: "pageview" | "sample_run" | "real_run" | "own_data_success" | "mcp_call" | "upgrade_click" | "checkout_paid";
+      stage: "pageview" | "sample_run" | "real_run" | "own_data_success" | "mcp_call" | "upgrade_click" | "lead_intent" | "export" | "checkout_paid";
       route: string;
       context?: string;
     }

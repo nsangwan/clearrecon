@@ -368,7 +368,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
 <body>
   <div class="closing-strip" role="region" aria-label="Year-End AP Closing & MCP Availability">
     <span><strong>Year-End AP Closing Engine:</strong> 5-pass integer-cent matching ($0.00 floating-point drift) across TallyPrime, Xero, QuickBooks, Google Sheets &amp; Claude/Cursor MCP (<code>/mcp</code>).</span>
-    <a href="${escapeHtml(opts.polarCheckoutUrl)}">Upgrade to ClearRecon Pro ($49/mo) →</a>
+    <a href="${escapeHtml(opts.polarCheckoutUrl)}" data-upgrade-cta="seo-top-strip" data-upgrade-tier="pro">Upgrade to ClearRecon Pro ($49/mo) →</a>
   </div>
   <header>
     <div class="nav-wrap">
@@ -396,7 +396,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
         <h2 id="pro-cta-heading">Close Every Supplier Account Faster — ClearRecon Pro ($49/mo)</h2>
         <p>Run unlimited monthly supplier statement reconciliations across TallyPrime, Xero, QuickBooks Online, and Google Sheets, persist learned vendor wire-fee write-off rules, and send unlimited 1-click vendor dispute packets.</p>
       </div>
-      <a class="cta-btn cta-primary" href="${escapeHtml(opts.polarCheckoutUrl)}">
+      <a class="cta-btn cta-primary" href="${escapeHtml(opts.polarCheckoutUrl)}" data-upgrade-cta="seo-pro-banner" data-upgrade-tier="pro">
         <span class="cta-title">Unlock ClearRecon Pro — $49/month</span>
         <span class="cta-desc">Instant workspace activation via Polar.sh · Unlimited suppliers</span>
       </a>
@@ -420,6 +420,23 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
     </nav>
   </footer>
   ${opts.inlineScript ? `<script type="module">${opts.inlineScript}</script>` : ""}
+  <script>
+    document.addEventListener("click", function (event) {
+      var target = event.target && event.target.closest ? event.target.closest('a[href^="https://buy.polar.sh/"], [data-upgrade-cta]') : null;
+      if (!target || target.closest("#result-pro")) return;
+      var payload = {
+        action: "upgrade_click",
+        tier: target.getAttribute("data-upgrade-tier") || "pro",
+        source: target.getAttribute("data-upgrade-cta") || (location.pathname === "/pricing" ? "pricing-cta" : "seo-cta")
+      };
+      fetch("/api/v1/intent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        keepalive: true
+      }).catch(function () {});
+    });
+  </script>
   <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;

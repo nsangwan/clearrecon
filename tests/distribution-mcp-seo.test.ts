@@ -110,28 +110,39 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(await llms.text()).toContain(url);
   });
 
-  it("sends a single post-run upgrade beacon and stops the document click handler", async () => {
+  it("sends a single post-run upgrade intent to /api/v1/intent and stops propagation", async () => {
     const stopPropagation = vi.fn();
-    const sendBeacon = vi.fn().mockReturnValue(true);
-    const fetch = vi.fn();
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
     const addEventListener = vi.fn();
-    const panel = { querySelector: () => ({ addEventListener }) };
+    const panel = {
+      querySelector: (selector: string) => {
+        if (selector === '[data-upgrade-cta="post-recon-result"]' || selector === "[data-upgrade-cta]") {
+          return { addEventListener };
+        }
+        return null;
+      },
+    };
     runInNewContext(resultUpgradeScript, {
-      document: { getElementById: () => panel }, navigator: { sendBeacon },
-      location: { pathname: "/" }, Blob, fetch,
+      document: { getElementById: () => panel },
+      location: { pathname: "/" },
+      fetch,
     });
     expect(addEventListener).toHaveBeenCalledTimes(1);
     addEventListener.mock.calls[0][1]({
-      stopPropagation, currentTarget: { dataset: { upgradeCta: "post-recon-result" } },
+      stopPropagation,
+      currentTarget: { dataset: { upgradeCta: "post-recon-result", upgradeTier: "pro" } },
     });
     expect(stopPropagation).toHaveBeenCalledOnce();
-    expect(sendBeacon).toHaveBeenCalledOnce();
-    const [url, payload] = sendBeacon.mock.calls[0];
-    expect(url).toBe("https://ops.pistacks.com/v1/beacon");
-    expect(JSON.parse(await payload.text())).toMatchObject({
-      app: "clearrecon", stage: "upgrade_click", context: "post-recon-result",
+    const intentCall = fetch.mock.calls.find(([url]) => url === "/api/v1/intent");
+    expect(intentCall).toBeDefined();
+    const [, init] = intentCall!;
+    expect(init.method).toBe("POST");
+    expect(init.keepalive).toBe(true);
+    expect(JSON.parse(init.body)).toMatchObject({
+      action: "upgrade_click",
+      tier: "pro",
+      source: "post-recon-result",
     });
-    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("blocks blank extraction and blank or header-only reconciliation before fetch", async () => {
