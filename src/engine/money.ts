@@ -53,6 +53,12 @@ function parseCleanMoneyStringToCents(raw: string): number {
   // Strip currency codes & symbols ($, £, €, ₹, ¥, USD, GBP, EUR, INR, AUD, CAD, NZD, SGD)
   s = s.replace(/[A-Za-z$£€₹¥]/g, "").trim();
 
+  // Also handle currency-prefixed parentheses like "USD (1,234.56)" or "$(1,234.56)"
+  if (s.startsWith("(") && s.endsWith(")")) {
+    negative = !negative;
+    s = s.slice(1, -1).trim();
+  }
+
   // Leading or trailing minus/plus signs
   if (s.startsWith("-")) {
     negative = !negative;
@@ -96,6 +102,9 @@ function parseCleanMoneyStringToCents(raw: string): number {
     } else {
       normalized = s.replace(/,/g, "");
     }
+  } else if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(s)) {
+    // Multiple dot thousands groups without decimal comma (e.g. "1.234.567")
+    normalized = s.replace(/\./g, "");
   } else {
     normalized = s;
   }

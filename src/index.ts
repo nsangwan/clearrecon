@@ -30,7 +30,7 @@ import {
   renderRobotsTxt,
   renderSitemapXml,
 } from "./distribution";
-import { handleClearReconMcpGetInfo, handleClearReconMcpPost } from "./mcp/server";
+import { handleClearReconMcpGetInfo, handleClearReconMcpPost, unwrapToolArgs } from "./mcp/server";
 import { renderDisputePacketHtml } from "./ui/disputePage";
 import {
   renderClearReconPricingPage,
@@ -385,11 +385,49 @@ const router = {
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/extract-statement") {
         const rawBody = await readBoundedText(request);
-        const body = JSON.parse(rawBody || "{}") as {
-          rawText?: string;
-          defaultCurrency?: string;
-        };
-        if (!body.rawText || !body.rawText.trim()) {
+        const contentType = (request.headers.get("content-type") || "").toLowerCase();
+        let rawText = "";
+        let defaultCurrency = "USD";
+
+        if (contentType.startsWith("text/")) {
+          rawText = rawBody;
+        } else {
+          let parsedBody: unknown;
+          try {
+            parsedBody = JSON.parse(rawBody || "{}");
+          } catch {
+            return jsonResponse(
+              {
+                ok: false,
+                error: "Invalid JSON body. Send JSON with a rawText string or Content-Type: text/plain.",
+                example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
+              },
+              400
+            );
+          }
+          const fields =
+            parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)
+              ? unwrapToolArgs(parsedBody as Record<string, unknown>)
+              : {};
+          const textKeys = [
+            "rawText", "raw_text", "statementRawText", "statement_raw_text",
+            "statementText", "statement_text", "statementCsv", "statement_csv",
+            "text", "statement", "content", "csv",
+          ];
+          for (const key of textKeys) {
+            const val = fields[key];
+            if (typeof val === "string" && val.trim()) {
+              rawText = val;
+              break;
+            }
+          }
+          const ccyVal = fields.defaultCurrency ?? fields.default_currency ?? fields.currency;
+          if (typeof ccyVal === "string" && ccyVal.trim()) {
+            defaultCurrency = ccyVal.trim().toUpperCase();
+          }
+        }
+
+        if (!rawText.trim()) {
           emitOps(ctx, request, {
             app: OPS_APP,
             kind: "friction",
@@ -402,7 +440,8 @@ const router = {
             {
               ok: false,
               error:
-                "Missing rawText: paste raw supplier PDF text, OCR lines, or email statement text so ClearRecon can extract and balance-verify lines.",
+                'Missing rawText: pass supplier PDF text, OCR lines, CSV, or email statement text in "rawText" (or "text" / "statementText"). Example: {"rawText":"2026-03-31 INV-1001 1250.00","defaultCurrency":"USD"}',
+              example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
             },
             400
           );
@@ -412,8 +451,8 @@ const router = {
         const budget = await wsStub.checkAiBudget(workspaceId, 1500);
 
         const extracted = await extractUnstructuredStatement({
-          rawText: body.rawText,
-          defaultCurrency: body.defaultCurrency || "USD",
+          rawText,
+          defaultCurrency,
           ai: env.AI,
           allowAi: budget.allowed,
         });
@@ -438,7 +477,7 @@ const router = {
         }
 
         const response = jsonResponse({ ok: true, workspaceId, extracted, entitlement });
-        emitRun(report, request, pathname, isSampleInput({ statementRawText: body.rawText }), verified);
+        emitRun(report, request, pathname, isSampleInput({ statementRawText: rawText }), verified);
         return response;
       }
 
@@ -449,7 +488,11 @@ const router = {
         const rawBody = await readBoundedText(request);
         let normalized;
         try {
-          normalized = normalizeReconciliationArgs(JSON.parse(rawBody || "{}"));
+          const parsedBody = JSON.parse(rawBody || "{}");
+          if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+            throw new TypeError("Expected JSON object");
+          }
+          normalized = normalizeReconciliationArgs(unwrapToolArgs(parsedBody as Record<string, unknown>));
         } catch {
           return jsonResponse({ ok: false, error: "Invalid JSON or reconciliation rows." }, 400);
         }
@@ -548,7 +591,12 @@ const router = {
             {
               ok: false,
               error:
-                "No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays.",
+                'No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays. Example: {"isSample":true,"statementLines":[{"reference":"INV-1001","amount":"1250.00"}],"ledgerLines":[{"reference":"INV-1001","amount":"1250.00"}]}',
+              example: {
+                isSample: true,
+                statementLines: [{ reference: "INV-1001", amount: "1250.00" }],
+                ledgerLines: [{ reference: "INV-1001", amount: "1250.00" }],
+              },
             },
             400
           );

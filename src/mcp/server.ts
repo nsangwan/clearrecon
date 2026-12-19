@@ -201,7 +201,7 @@ export const CLEARRECON_MCP_TOOLS = [
   },
 ];
 
-function unwrapToolArgs(args: Record<string, unknown>) {
+export function unwrapToolArgs(args: Record<string, unknown>) {
   // Preserve outer options and prefer explicit top-level fields on conflicts.
   const fields = Object.create(null) as Record<string, unknown>;
   let layer: Record<string, unknown> | undefined = args;
@@ -607,10 +607,23 @@ export async function handleClearReconMcpPost(
         ? (payload.params as Record<string, unknown>)
         : {};
     const toolName = typeof params.name === "string" ? params.name : "";
-    const rawArgs =
-      typeof params.arguments === "object" && params.arguments !== null
-        ? (params.arguments as Record<string, unknown>)
-        : {};
+    let rawArgs: Record<string, unknown> = {};
+    if (typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments)) {
+      rawArgs = params.arguments as Record<string, unknown>;
+    } else if (typeof params.arguments === "string" && params.arguments.trim() !== "") {
+      try {
+        const parsedArgs = JSON.parse(params.arguments);
+        if (typeof parsedArgs === "object" && parsedArgs !== null && !Array.isArray(parsedArgs)) {
+          rawArgs = parsedArgs as Record<string, unknown>;
+        } else if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
+          return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
+        }
+      } catch {
+        if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
+          return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
+        }
+      }
+    }
 
     onOpsEvent?.({
       app: OPS_APP,
@@ -672,22 +685,30 @@ export async function handleClearReconMcpPost(
 
     if (toolName === "summarize_discrepancies") {
       const exportFormat = typeof args.exportFormat === "string" ? args.exportFormat : undefined;
+      let reconciliationResult = args.reconciliationResult;
+      if (typeof reconciliationResult === "string" && reconciliationResult.trim().startsWith("{")) {
+        try {
+          reconciliationResult = JSON.parse(reconciliationResult);
+        } catch {
+          // Handled below as MCP_INVALID_RECONCILIATION_RESULT
+        }
+      }
       let summaryOut;
       let reconciledInput = false;
       if (
-        typeof args.reconciliationResult === "object" &&
-        args.reconciliationResult !== null &&
-        "balanceProof" in args.reconciliationResult
+        typeof reconciliationResult === "object" &&
+        reconciliationResult !== null &&
+        "balanceProof" in reconciliationResult
       ) {
         try {
-          summaryOut = buildDiscrepancySummary(args.reconciliationResult as ReconciliationResult, exportFormat);
+          summaryOut = buildDiscrepancySummary(reconciliationResult as ReconciliationResult, exportFormat);
         } catch {
           return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", onOpsEvent);
         }
       } else {
         const outcome = runDeterministicReconcileFromArgs(args);
         if (!outcome.ok) {
-          const rule = args.reconciliationResult == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
+          const rule = reconciliationResult == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
           return invalidToolInput(rpcId, toolName, rule, onOpsEvent);
         }
         summaryOut = buildDiscrepancySummary(outcome.result, exportFormat);

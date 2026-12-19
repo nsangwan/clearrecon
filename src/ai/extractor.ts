@@ -131,7 +131,7 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const commaOrTabRich = nonEmptyLines.filter((l) => l.includes(",") || l.includes("\t"));
+  const commaOrTabRich = nonEmptyLines.filter((l) => l.includes(",") || l.includes("\t") || l.includes(";"));
   if (!ledger && (commaOrTabRich.length >= 2 || nonEmptyLines[0]?.includes("|") || nonEmptyLines.length === 1)) {
     const csvParsed = parseStatementCsv(rawText, currency);
     if (csvParsed.lines.length > 0) {
@@ -179,7 +179,7 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     const dm = rawLine.match(datePrefixRegex);
     // Accept compact reference/amount pairs without treating prose or totals as rows.
     const compact = (dm?.[2] ?? rawLine).match(
-      /^(?:(Invoice|Bill|Payment|Credit Note)\s+)?([A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*)\s+([+-]?\(?[$£€₹]?\d+(?:,\d{2,3})*(?:\.\d{1,2})?\)?(?:\s+(?:DR|CR)\.?)?)$/i
+      /^(?:(Invoice|Bill|Payment|Credit Note)\s+)?([A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*)(?:\s*[:—–-]\s*|\s+)((?:(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF)\s+)?[+-]?\(?[$£€₹¥]?\s*\d+(?:[.,]\d{2,3})*(?:[.,]\d{1,2})?\)?(?:\s*(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF))?(?:\s+(?:DR|CR)\.?)?)$/i
     );
     if (!dm && !compact) continue;
     const normDate = normalizeDate(dm?.[1]);
@@ -187,10 +187,10 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
 
     let rest = dm?.[2].trim() ?? rawLine;
 
-    // Extract trailing monetary token (e.g. "$1,250.00 DR", "-$1,130.00 CR", "($195.00)", "485.00")
+    // Extract trailing monetary token (e.g. "$1,250.00 DR", "-$1,130.00 CR", "($195.00)", "1.250,50", "485")
     // If line has a running balance at the very end (two trailing monetary amounts), inspect last 1-2 amounts
     const amountRegex =
-      /([+-]?\(?[$£€₹]?\s*\d[\d,]*(?:\.\d{2})\)?(?:\s*(?:DR|CR)\.?)?)\s*$/i;
+      /((?:(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF)\s+)?[+-]?\(?[$£€₹¥]?\s*\d[\d,.]*(?:[.,]\d{1,2})?\)?(?:\s*(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF))?(?:\s*(?:DR|CR)\.?)?)\s*$/i;
     let amountToken: string;
     if (compact) {
       amountToken = compact[3];
@@ -204,7 +204,7 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
 
     // Check if there was a second-to-last monetary column (meaning last column was Running Balance!)
     const secondAmountMatch = rest.match(
-      /\s+([+-]?\(?[$£€₹]?\s*\d[\d,]*\.\d{2}\)?(?:\s*(?:DR|CR)\.?)?)\s*$/i
+      /\s+([+-]?\(?[$£€₹¥]?\s*\d[\d,.]*[.,]\d{2}\)?(?:\s*(?:DR|CR)\.?)?)\s*$/i
     );
     let effectiveAmountToken = amountToken;
     if (secondAmountMatch) {
@@ -216,7 +216,12 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
       }
     }
 
-    const parsedAmt = parseMoneyWithDrCr(effectiveAmountToken);
+    let parsedAmt;
+    try {
+      parsedAmt = parseMoneyWithDrCr(effectiveAmountToken);
+    } catch {
+      continue;
+    }
     const amountCents = Math.abs(parsedAmt.cents);
     if (amountCents === 0) continue;
 

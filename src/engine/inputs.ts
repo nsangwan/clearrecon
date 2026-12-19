@@ -1,16 +1,25 @@
-import { parseMoneyToCents } from "./money";
+import { parseMoneyToCents, parseMoneyWithDrCr } from "./money";
 import { normalizeDate, normalizeInvoiceRef } from "./normalize";
 import type { ApLedgerLine, StatementLineType, SupplierStatementLine } from "./types";
 
 type Fields = Record<string, unknown>;
 
 export const inputAliases = {
-  statementCsv: ["statement_csv", "supplier_csv"],
+  statementCsv: ["statement_csv", "supplier_csv", "supplierCsv", "vendor_csv", "vendorCsv"],
   statementRawText: ["statement_raw_text", "statementText", "statement_text"],
-  statementLines: ["statement_lines", "statement_rows", "vendor_rows", "supplier_lines"],
-  ledgerCsv: ["ledger_csv", "ap_csv"],
+  statementLines: [
+    "statement_lines", "statement_rows", "statementRows", "vendor_rows", "vendorRows",
+    "supplier_lines", "supplierLines", "supplier_rows", "supplierRows", "vendor_lines", "vendorLines",
+    "statement_items", "statementItems", "statement_entries", "statementEntries",
+    "statement_transactions", "statementTransactions",
+  ],
+  ledgerCsv: ["ledger_csv", "ap_csv", "apCsv", "books_csv", "booksCsv"],
   ledgerRawText: ["ledger_raw_text", "ledgerText", "ledger_text"],
-  ledgerLines: ["ledger_lines", "ledger_rows", "ap_rows", "ap_lines"],
+  ledgerLines: [
+    "ledger_lines", "ledger_rows", "ledgerRows", "ap_rows", "apRows", "ap_lines", "apLines",
+    "ledger_items", "ledgerItems", "ledger_entries", "ledgerEntries",
+    "ledger_transactions", "ledgerTransactions",
+  ],
   vendorName: ["vendor_name"],
   statementCutoffDate: ["statement_cutoff_date"],
   forceLedgerFormat: ["force_ledger_format"],
@@ -28,25 +37,63 @@ export const inputAliases = {
 };
 
 export const sideAliases = {
-  statement: ["statement", "supplierStatement", "supplier_statement"],
-  ledger: ["ledger", "apLedger", "ap_ledger"],
+  statement: ["statement", "supplierStatement", "supplier_statement", "vendorStatement", "vendor_statement"],
+  ledger: ["ledger", "apLedger", "ap_ledger", "erpLedger", "erp_ledger", "books"],
 };
 
 export const lineAliases = {
-  amountCents: ["amount_cents"],
+  amountCents: ["amount_cents", "totalCents", "total_cents"],
   amount: [
-    "total", "total_amount", "net_amount", "gross_amount", "value",
-    "amount_due", "invoice_amount", "amountDue", "balance",
+    "total", "total_amount", "totalAmount", "net_amount", "netAmount", "gross_amount", "grossAmount",
+    "value", "amount_due", "amountDue", "invoice_amount", "invoiceAmount", "bill_amount", "billAmount",
+    "open_balance", "openBalance", "line_amount", "lineAmount", "subtotal", "sub_total", "amt", "balance",
   ],
   reference: [
-    "invoice_number", "invoice_id", "ref", "doc_ref", "invoice_no", "invoiceNo",
-    "doc_number", "docNumber", "document_number", "bill_number", "bill_id", "voucher_no", "number",
+    "invoice_number", "invoiceNumber", "invoice_id", "invoiceId", "ref", "doc_ref", "docRef",
+    "invoice_no", "invoiceNo", "doc_number", "docNumber", "document_number", "documentNumber",
+    "document_ref", "documentRef", "bill_number", "billNumber", "bill_id", "billId",
+    "voucher_no", "voucherNo", "voucher_number", "voucherNumber", "ref_no", "refNo",
+    "reference_number", "referenceNumber", "tx_id", "txId", "transaction_id", "transactionId",
+    "num", "number",
   ],
-  date: ["doc_date", "posting_date"],
-  vendorName: ["vendor_name"],
-  credit: ["credit_amount"],
-  debit: ["debit_amount"],
+  date: [
+    "doc_date", "docDate", "posting_date", "postingDate", "invoice_date", "invoiceDate",
+    "bill_date", "billDate", "transaction_date", "transactionDate", "txn_date", "txnDate",
+    "issue_date", "issueDate",
+  ],
+  type: [
+    "doc_type", "docType", "transaction_type", "transactionType", "line_type", "lineType",
+    "voucher_type", "voucherType", "kind",
+  ],
+  description: ["memo", "narration", "notes", "note", "details", "particulars"],
+  vendorName: ["vendor_name", "vendor", "supplier", "supplier_name", "supplierName", "contact_name", "contactName"],
+  currency: ["currency_code", "currencyCode", "ccy", "curr"],
+  credit: ["credit_amount", "creditAmount", "cr"],
+  debit: ["debit_amount", "debitAmount", "dr"],
 };
+
+function normalizeFieldKey(key: string): string {
+  return key
+    .replace(/^\*/, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+const NORMALIZED_LINE_KEY_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = Object.create(null);
+  for (const [canonical, names] of Object.entries(lineAliases)) {
+    map[normalizeFieldKey(canonical)] = canonical;
+    for (const name of names) {
+      map[normalizeFieldKey(name)] ??= canonical;
+    }
+  }
+  for (const base of ["id", "reference", "date", "type", "amount", "amountCents", "debit", "credit", "currency", "description", "vendorName"]) {
+    map[normalizeFieldKey(base)] = base;
+  }
+  return map;
+})();
 
 function canonicalize(input: Fields, aliases: Record<string, string[]>) {
   const result: Fields = Object.assign(Object.create(null), input);
@@ -81,9 +128,22 @@ function tryJsonRows(text: unknown): unknown {
 
 function normalizeRow(item: unknown): Fields {
   if (!item || typeof item !== "object" || Array.isArray(item)) throw new TypeError("Invalid row");
-  const row = canonicalize(item as Fields, lineAliases);
+  const raw = item as Fields;
+  const row = canonicalize(raw, lineAliases);
+  let hasExplicitAmount = Object.hasOwn(raw, "amount");
+  // Fold case/space-variant own keys (e.g. "Date", "Invoice Number", "Total Amount")
+  // without touching inherited prototype properties.
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    const norm = normalizeFieldKey(key);
+    if (norm === "amount") hasExplicitAmount = true;
+    const canonical = NORMALIZED_LINE_KEY_MAP[norm];
+    if (canonical && row[canonical] === undefined) {
+      row[canonical] = value;
+    }
+  }
   // A running balance or other amount alias must not displace existing debit/credit columns.
-  if ((row.debit !== undefined || row.credit !== undefined) && !Object.hasOwn(item, "amount")) {
+  if ((hasInput(row.debit) || hasInput(row.credit)) && !hasExplicitAmount) {
     delete row.amount;
   }
   if (typeof row.reference === "number") row.reference = String(row.reference);
@@ -137,18 +197,42 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
   for (const side of Object.keys(sideAliases)) {
     const key = side + "Lines";
     const csv = side + "Csv";
+    const raw = side + "RawText";
     let items = unwrapRows(args[key]);
-    if (typeof items === "string") items = items.trim() ? JSON.parse(items) : [];
+    if (typeof items === "string") {
+      const trimmed = items.trim();
+      if (!trimmed) {
+        items = [];
+      } else if (/^[\[{]/.test(trimmed)) {
+        items = JSON.parse(trimmed);
+      } else {
+        if (!hasInput(args[csv])) args[csv] = items;
+        delete args[key];
+        continue;
+      }
+    }
     if (!hasInput(items)) {
-      const decoded = tryJsonRows(args[csv]);
-      if (decoded !== undefined) {
-        items = decoded;
+      const decodedCsv = tryJsonRows(args[csv]);
+      if (decodedCsv !== undefined) {
+        items = decodedCsv;
         delete args[csv];
+      } else {
+        const decodedRaw = tryJsonRows(args[raw]);
+        if (decodedRaw !== undefined) {
+          items = decodedRaw;
+          delete args[raw];
+        }
       }
     }
     items = unwrapRows(items);
     if (items == null) continue;
     if (!Array.isArray(items)) throw new TypeError("Expected a row array");
+    if (items.length > 0 && items.every(entry => typeof entry === "string")) {
+      const joined = (items as string[]).map(s => s.trim()).filter(Boolean).join("\n");
+      if (joined && !hasInput(args[csv])) args[csv] = joined;
+      delete args[key];
+      continue;
+    }
     args[key] = items.map(normalizeRow);
   }
   if (typeof args.ledgerCsv !== "string" || !args.ledgerCsv.trim()) args.ledgerCsv = args.ledgerRawText;
@@ -191,9 +275,9 @@ export function normalizeJsonStatementLines(
       amountCents = Math.abs(dr - cr);
       signedHint = dr >= cr ? 1 : -1;
     } else if (it.amount !== undefined) {
-      const parsed = parseMoneyToCents(it.amount);
-      amountCents = Math.abs(parsed);
-      signedHint = parsed < 0 ? -1 : 1;
+      const parsed = parseMoneyWithDrCr(it.amount);
+      amountCents = Math.abs(parsed.cents);
+      signedHint = parsed.drCr === "CR" ? -1 : parsed.drCr === "DR" ? 1 : (parsed.cents < 0 ? -1 : 1);
     }
     if (amountCents === 0) continue;
 
@@ -241,9 +325,9 @@ export function normalizeJsonLedgerLines(
       amountCents = Math.abs(Math.trunc(it.amountCents));
       signedHint = it.amountCents < 0 ? -1 : 1;
     } else if (it.amount !== undefined) {
-      const parsed = parseMoneyToCents(it.amount);
-      amountCents = Math.abs(parsed);
-      signedHint = parsed < 0 ? -1 : 1;
+      const parsed = parseMoneyWithDrCr(it.amount);
+      amountCents = Math.abs(parsed.cents);
+      signedHint = parsed.drCr === "DR" ? -1 : parsed.drCr === "CR" ? 1 : (parsed.cents < 0 ? -1 : 1);
     } else if (it.credit !== undefined || it.debit !== undefined) {
       const cr = it.credit !== undefined ? Math.abs(parseMoneyToCents(it.credit)) : 0;
       const dr = it.debit !== undefined ? Math.abs(parseMoneyToCents(it.debit)) : 0;

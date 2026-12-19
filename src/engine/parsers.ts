@@ -71,16 +71,52 @@ export function parseDelimitedTable(rawText: string): string[][] {
   return rows;
 }
 
+const HEADERLESS_REF_RE = /^[A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*$/;
+const HEADERLESS_DATE_RE =
+  /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}[\s./-][A-Za-z]{3,9}[\s./,-]+\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4})$/;
+const HEADERLESS_MONEY_RE =
+  /^(?:[+-]?\s*)?(?:(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF|JPY)\s*)?\(?\s*[+-]?\s*[$£€₹¥]?\s*\d[\d,.\s']*\d?\)?(?:\s*(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF|JPY))?(?:\s*(?:DR|CR)\.?)?$/i;
+
+function isLikelyMoneyCell(cell: string): boolean {
+  const s = cell.trim();
+  if (!s || s.length > 64 || !/\d/.test(s) || !HEADERLESS_MONEY_RE.test(s)) return false;
+  try {
+    return parseMoneyWithDrCr(s).cents !== 0;
+  } catch {
+    return false;
+  }
+}
+
+function rowLooksLikeHeader(row: string[]): boolean {
+  const keywords = new Set([
+    "date", "invoice", "bill", "num", "ref", "reference", "vch", "voucher",
+    "transaction", "amount", "total", "debit", "credit", "particulars",
+    "contactname", "description", "balance", "type", "vendor", "supplier",
+  ]);
+  return row.some((cell) => {
+    const tokens = cleanHeaderKey(cell).split(" ");
+    return tokens.some((tok) => keywords.has(tok));
+  });
+}
+
 function transactionTable(text: string): string[][] {
   const rows = parseDelimitedTable(text);
-  // A single headerless transaction must have an unambiguous reference and amount.
-  if (rows.length === 1) {
-    const row = rows[0];
-    const dated = row.length === 3 && /^\d{4}-\d{2}-\d{2}$/.test(row[0]);
-    if ((dated || row.length === 2) &&
-        /^[A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*$/.test(row[row.length - 2]) &&
-        /^[+-]?[$£€₹]?\d+(?:\.\d{1,2})?$/.test(row[row.length - 1])) {
-      rows.unshift(dated ? ["Date", "Reference", "Amount"] : ["Reference", "Amount"]);
+  // Headerless 2-col [Reference, Amount] or 3-col [Date, Reference, Amount] rows
+  // must have unambiguous references and monetary amounts on every sampled row.
+  if (rows.length >= 1 && !rowLooksLikeHeader(rows[0])) {
+    const sample = rows.slice(0, 5);
+    const width = sample[0].length;
+    if ((width === 2 || width === 3) && sample.every((r) => r.length === width)) {
+      const isDated = width === 3;
+      const allValid = sample.every((r) => {
+        if (isDated && !HEADERLESS_DATE_RE.test(r[0].trim())) return false;
+        const refCell = r[width - 2].trim();
+        const amtCell = r[width - 1].trim();
+        return HEADERLESS_REF_RE.test(refCell) && isLikelyMoneyCell(amtCell);
+      });
+      if (allValid) {
+        rows.unshift(isDated ? ["Date", "Reference", "Amount"] : ["Reference", "Amount"]);
+      }
     }
   }
   return rows;
@@ -110,7 +146,7 @@ function detectDelimiter(text: string): string {
   }
 
   if (tabs > commas && tabs >= sampleLines.length) return "\t";
-  if (semicolons > commas && commas === 0) return ";";
+  if (semicolons > commas && (commas === 0 || semicolons >= sampleLines.length)) return ";";
   return ",";
 }
 
@@ -233,8 +269,15 @@ function findCol(normHeaders: string[], candidates: string[]): number {
     if (exact !== -1) return exact;
   }
   for (const cand of candidates) {
-    const partial = normHeaders.findIndex((h) => h.includes(cand));
-    if (partial !== -1) return partial;
+    // Short abbreviations (e.g. "cr", "dr", "fx", "ref") must match whole words so
+    // "description" does not match "cr" and "address" does not match "dr".
+    if (cand.length <= 3) {
+      const partial = normHeaders.findIndex((h) => h.split(" ").includes(cand));
+      if (partial !== -1) return partial;
+    } else {
+      const partial = normHeaders.findIndex((h) => h.includes(cand));
+      if (partial !== -1) return partial;
+    }
   }
   return -1;
 }
@@ -458,7 +501,7 @@ export function parseLedgerCsv(
       } else if (amountCol !== -1 && (row[amountCol] ?? "").trim() !== "") {
         const parsed = parseMoneyWithDrCr(row[amountCol]);
         amountCents = Math.abs(parsed.cents);
-        if (format === "TALLY" && parsed.drCr) {
+        if (parsed.drCr) {
           signedHint = parsed.drCr === "CR" ? 1 : -1;
         } else {
           signedHint = parsed.cents < 0 ? -1 : 1;
@@ -542,23 +585,34 @@ export function parseStatementCsv(
   const dataRows = rows.slice(headerIdx + 1);
   const normHeaders = headers.map(cleanHeaderKey);
 
-  const dateCol = findCol(normHeaders, ["invoice date", "doc date", "transaction date", "date"]);
+  const dateCol = findCol(normHeaders, ["invoice date", "doc date", "transaction date", "bill date", "date"]);
   const refCol = findCol(normHeaders, [
     "invoice number",
     "invoice #",
     "invoice no",
+    "bill number",
+    "voucher",
+    "vch no",
+    "transaction#",
     "doc ref",
     "document",
     "ref",
     "reference",
     "invoice",
+    "bill",
     "num",
   ]);
   const typeCol = findCol(normHeaders, ["type", "doc type", "transaction type", "kind"]);
   const debitCol = findCol(normHeaders, ["debit", "charges", "billed", "dr"]);
   const creditCol = findCol(normHeaders, ["credit", "payments", "credits", "cr"]);
-  const amountCol = findCol(normHeaders, ["amount", "total", "net", "value"]);
+  const amountCol = findCol(normHeaders, ["amount", "total", "gross", "subtotal", "net", "value", "open balance", "amount due", "balance due"]);
   const balanceCol = findCol(normHeaders, ["running balance", "balance"]);
+  const effectiveAmountCol =
+    amountCol !== -1
+      ? amountCol
+      : debitCol === -1 && creditCol === -1 && balanceCol !== -1
+        ? balanceCol
+        : -1;
   const currencyCol = findCol(normHeaders, ["currency", "curr"]);
   const descCol = findCol(normHeaders, ["description", "details", "memo", "notes", "particulars"]);
   const fxCol = findCol(normHeaders, ["fx rate", "exchange rate", "fx"]);
@@ -641,10 +695,14 @@ export function parseStatementCsv(
           amountCents = Math.abs(net);
           signedHint = net >= 0 ? 1 : -1;
         }
-      } else if (amountCol !== -1 && (row[amountCol] ?? "").trim() !== "") {
-        const parsed = parseMoneyToCents(row[amountCol]);
-        amountCents = Math.abs(parsed);
-        signedHint = parsed < 0 ? -1 : 1;
+      } else if (effectiveAmountCol !== -1 && (row[effectiveAmountCol] ?? "").trim() !== "") {
+        const parsed = parseMoneyWithDrCr(row[effectiveAmountCol]);
+        amountCents = Math.abs(parsed.cents);
+        if (parsed.drCr) {
+          signedHint = parsed.drCr === "CR" ? -1 : 1;
+        } else {
+          signedHint = parsed.cents < 0 ? -1 : 1;
+        }
       } else {
         warnings.push(`Skipped statement row ${i + 1}: no recognizable amount/debit/credit cell.`);
         continue;
