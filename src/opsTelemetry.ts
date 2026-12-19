@@ -102,12 +102,31 @@ function sanitizeRequestUrl(rawUrl: string): string {
   }
 }
 
+export const SENTRY_SKIPPED_FRICTION_RULES = new Set<string>([
+  "MISSING_RAW_TEXT",
+  "PARSE_EMPTY_LINES",
+  "MCP_PARSE_EMPTY_LINES",
+  "MCP_PARSE_INVALID_LINES",
+  "MCP_INVALID_RECONCILIATION_RESULT",
+]);
+
+export function shouldReportToSentry(
+  event: OpsEventPayload
+): event is Extract<OpsEventPayload, { kind: "error" | "friction" }> {
+  if (event.kind === "error") return true;
+  if (event.kind === "friction") {
+    if (event.category === "client_friction") return false;
+    return !SENTRY_SKIPPED_FRICTION_RULES.has(event.rule);
+  }
+  return false;
+}
+
 async function reportSentryEvent(
   event: OpsEventPayload,
   request?: Request,
   dsnOverride?: string
 ): Promise<void> {
-  if (event.kind !== "error" && event.kind !== "friction") return;
+  if (!shouldReportToSentry(event)) return;
   const parsed = parseSentryDsn(dsnOverride ?? SENTRY_DSN);
   if (!parsed) return;
 
@@ -245,8 +264,11 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
       body: JSON.stringify(ref ? { ...event, referrer: ref } : event),
     }).catch(() => {});
 
-    const sentryTask = reportSentryEvent(event, request).catch(() => {});
-    await Promise.allSettled([opsTask, sentryTask]);
+    const tasks: Promise<unknown>[] = [opsTask];
+    if (shouldReportToSentry(event)) {
+      tasks.push(reportSentryEvent(event, request).catch(() => {}));
+    }
+    await Promise.allSettled(tasks);
   } catch {
     // Telemetry must never disrupt request handling
   }

@@ -24,6 +24,7 @@ import {
 } from "../src/engine/demo";
 import { reconcileStatementVsLedger } from "../src/engine/reconcile";
 import worker from "../src/index";
+import { reportOps, shouldReportToSentry } from "../src/opsTelemetry";
 import { computeHmacSha256 } from "../src/webhooks/verify";
 import { createNodeSqliteStorage } from "./helpers/sqliteMock";
 
@@ -979,12 +980,202 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
           rule: "PARSE_EMPTY_LINES",
         })
       );
-      expect(sentryEnvelopes.map(body => JSON.parse(body.split("\n")[2]))).toContainEqual(
+      expect(captured).toContainEqual(
         expect.objectContaining({
-          level: "warning",
-          tags: expect.objectContaining({ app: "clearrecon", rule: "PARSE_EMPTY_LINES" }),
+          app: "clearrecon",
+          kind: "friction",
+          route: "/api/v1/extract-statement",
+          category: "verifier_fail",
+          rule: "MISSING_RAW_TEXT",
         })
       );
+      const sentryEvents = sentryEnvelopes.map(body => JSON.parse(body.split("\n")[2]));
+      const sentryRules = sentryEvents.map(ev => ev.tags?.rule).filter(Boolean);
+      expect(sentryRules).not.toContain("MISSING_RAW_TEXT");
+      expect(sentryRules).not.toContain("PARSE_EMPTY_LINES");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("returns HTTP 400 for MISSING_RAW_TEXT without sending Sentry events while keeping ops friction and 5xx Sentry capture intact", async () => {
+    const { env } = createMockWorkerEnv();
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(p: Promise<unknown>) {
+        pending.push(p);
+      },
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+
+    const opsEvents: any[] = [];
+    const sentryEvents: any[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr === "https://ops.pistacks.com/v1/ingest") {
+        opsEvents.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (urlStr.includes("o4511750465650688.ingest.de.sentry.io/api/4512593906761808/envelope/")) {
+        sentryEvents.push(JSON.parse(String(init?.body ?? "").split("\n")[2]));
+        return new Response(JSON.stringify({ id: "00000000000000000000000000000000" }), { status: 200 });
+      }
+      throw new Error(`Unexpected outbound request: ${urlStr}`);
+    });
+
+    try {
+      const res = await worker.fetch(
+        new Request("https://clearrecon.pistacks.com/api/v1/extract-statement", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-ops-telemetry-test": "1",
+          },
+          body: JSON.stringify({}),
+        }),
+        env,
+        ctx
+      );
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { ok: boolean; error: string };
+      expect(body.ok).toBe(false);
+      expect(body.error).toContain("Missing rawText");
+
+      const mcpInvalidRes = await worker.fetch(
+        new Request("https://clearrecon.pistacks.com/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-ops-telemetry-test": "1",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "mcp-invalid-1",
+            method: "tools/call",
+            params: {
+              name: "reconcile_vendor_statement",
+              arguments: { statementLines: [{ reference: "INV-1", amount: "bad" }] },
+            },
+          }),
+        }),
+        env,
+        ctx
+      );
+      expect(mcpInvalidRes.status).toBe(200);
+
+      await Promise.all(pending);
+
+      expect(opsEvents).toContainEqual(
+        expect.objectContaining({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/api/v1/extract-statement",
+          category: "verifier_fail",
+          rule: "MISSING_RAW_TEXT",
+        })
+      );
+      expect(opsEvents).toContainEqual(
+        expect.objectContaining({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/mcp",
+          category: "verifier_fail",
+          rule: "MCP_PARSE_EMPTY_LINES",
+        })
+      );
+      expect(sentryEvents).toHaveLength(0);
+
+      // Real 5xx / unexpected exceptions still report to Sentry as level=error
+      await reportOps(
+        {
+          app: "clearrecon",
+          kind: "error",
+          route: "/api/v1/extract-statement",
+          errorName: "TypeError",
+          message: "Simulated unexpected 5xx failure",
+        },
+        new Request("https://clearrecon.pistacks.com/api/v1/extract-statement", {
+          method: "POST",
+          headers: { "x-ops-telemetry-test": "1" },
+        })
+      );
+      expect(sentryEvents).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          tags: expect.objectContaining({ app: "clearrecon", kind: "error", route: "/api/v1/extract-statement" }),
+        })
+      );
+
+      // Unit-check shouldReportToSentry rules
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/api/v1/extract-statement",
+          category: "verifier_fail",
+          rule: "MISSING_RAW_TEXT",
+          message: "empty",
+        })
+      ).toBe(false);
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/api/v1/reconcile",
+          category: "verifier_fail",
+          rule: "PARSE_EMPTY_LINES",
+          message: "empty",
+        })
+      ).toBe(false);
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/mcp",
+          category: "verifier_fail",
+          rule: "MCP_PARSE_INVALID_LINES",
+          message: "invalid",
+        })
+      ).toBe(false);
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/mcp",
+          category: "verifier_fail",
+          rule: "MCP_INVALID_RECONCILIATION_RESULT",
+          message: "invalid",
+        })
+      ).toBe(false);
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/",
+          category: "client_friction",
+          rule: "ANY_CLIENT_RULE",
+          message: "client",
+        })
+      ).toBe(false);
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "friction",
+          route: "/api/v1/reconcile",
+          category: "verifier_fail",
+          rule: "BALANCE_PROOF_DRIFT",
+          message: "drift",
+        })
+      ).toBe(true);
+      expect(
+        shouldReportToSentry({
+          app: "clearrecon",
+          kind: "error",
+          route: "/api/v1/reconcile",
+          errorName: "Error",
+          message: "boom",
+        })
+      ).toBe(true);
     } finally {
       spy.mockRestore();
     }
