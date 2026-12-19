@@ -3,7 +3,7 @@ import { reconcileStatementVsLedger, type ReconcileInput } from "../src/engine/r
 import worker from "../src/index";
 import { OPS_INGEST_URL, type OpsEventPayload } from "../src/opsTelemetry";
 
-function createMinimalEnv(): Env {
+function createMinimalEnv(overrides?: Partial<Env>): Env {
   return {
     RECON_WORKSPACE: {
       getByName: () => ({
@@ -21,6 +21,7 @@ function createMinimalEnv(): Env {
         }),
       }),
     },
+    ...(overrides ?? {}),
   } as unknown as Env;
 }
 
@@ -91,6 +92,31 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
       }),
     },
     {
+      label: "side objects wrapping csvText/csv_text keys",
+      body: JSON.stringify({
+        statement: { csvText: sampleCsv },
+        ledger: { csv_text: sampleTsv },
+      }),
+    },
+    {
+      label: "top-level rawText and apText aliases",
+      body: JSON.stringify({
+        rawText: sampleText,
+        apText: sampleText,
+      }),
+    },
+    {
+      label: "double-stringified JSON inside payload wrapper",
+      body: JSON.stringify({
+        payload: JSON.stringify(
+          JSON.stringify({
+            statementCsv: sampleCsv,
+            ledgerCsv: sampleTsv,
+          })
+        ),
+      }),
+    },
+    {
       label: "non-string currency and vendorName fall back cleanly without 500",
       body: JSON.stringify({
         currency: 123,
@@ -131,6 +157,53 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     });
     expect(csvRes.status).toBe(200);
     expect(csvRes.json.result.balanceProof.statementClosingCents).toBe(45000);
+
+    // curl -d '{"statementLines":...}' without -H 'Content-Type: application/json'
+    const curlJsonRes = await postRest(
+      "/api/v1/reconcile",
+      JSON.stringify({ statementCsv: sampleCsv, ledgerCsv: sampleTsv }),
+      { "Content-Type": "application/x-www-form-urlencoded" }
+    );
+    expect(curlJsonRes.status).toBe(200);
+    expect(curlJsonRes.json.result.unmatched).toEqual([]);
+
+    // curl -d '<raw csv>' without '=' or Content-Type: text/csv
+    const curlCsvRes = await postRest("/api/v1/reconcile", sampleCsv, {
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
+    expect(curlCsvRes.status).toBe(200);
+    expect(curlCsvRes.json.result.balanceProof.statementClosingCents).toBe(45000);
+  });
+
+  it("returns validated Polar checkoutUrl and upgrade info on 402 paywall responses", async () => {
+    const polarUrl = "https://buy.polar.sh/polar_cl_0eh5MwZZx9fTGsSoGMgkKQVzDTNADz4HV7czv0lcTgz";
+    const paywallEnv = createMinimalEnv({
+      POLAR_CHECKOUT_URL: polarUrl,
+      RECON_WORKSPACE: {
+        getByName: () => ({
+          runReconciliation: async () => ({
+            ok: false,
+            code: "PAYWALL_UPGRADE_REQUIRED",
+            message: "Upgrade to ClearRecon Pro ($49/mo) for unlimited statements.",
+            entitlement: { plan: "free" },
+          }),
+        }),
+      } as unknown as Env["RECON_WORKSPACE"],
+    });
+    const req = new Request("https://clearrecon.pistacks.com/api/v1/reconcile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ statementCsv: sampleCsv, ledgerCsv: sampleCsv }),
+    });
+    const res = await worker.fetch(req, paywallEnv, noopCtx);
+    expect(res.status).toBe(402);
+    const json = (await res.json()) as any;
+    expect(json).toMatchObject({
+      ok: false,
+      code: "PAYWALL_UPGRADE_REQUIRED",
+      checkoutUrl: polarUrl,
+      upgrade: { checkoutUrl: polarUrl },
+    });
   });
 
   it("preserves explicit statementOpening when falling back to unstructured text extraction", async () => {
@@ -281,6 +354,48 @@ describe("REST /api/v1/extract-statement parity and edge cases", () => {
       expectedCcy: "AUD",
     },
     {
+      label: "csvText alias",
+      body: JSON.stringify({ csvText: sampleLine, currency: "GBP" }),
+      headers: { "Content-Type": "application/json" },
+      expectedCcy: "GBP",
+    },
+    {
+      label: "nested statement object with csvText and currency",
+      body: JSON.stringify({ statement: { csvText: sampleLine, currency: "EUR" } }),
+      headers: { "Content-Type": "application/json" },
+      expectedCcy: "EUR",
+    },
+    {
+      label: "JSON-stringified object inside statement key",
+      body: JSON.stringify({ statement: JSON.stringify({ raw_text: sampleLine, currency: "CAD" }) }),
+      headers: { "Content-Type": "application/json" },
+      expectedCcy: "CAD",
+    },
+    {
+      label: "curl -d JSON body sent with default form-urlencoded Content-Type",
+      body: JSON.stringify({ rawText: sampleLine, defaultCurrency: "GBP" }),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      expectedCcy: "GBP",
+    },
+    {
+      label: "curl -d raw plain text sent with default form-urlencoded Content-Type",
+      body: sampleLine,
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      expectedCcy: "USD",
+    },
+    {
+      label: "text/plain containing double-stringified JSON object",
+      body: JSON.stringify(JSON.stringify({ rawText: sampleLine, currency: "EUR" })),
+      headers: { "Content-Type": "text/plain" },
+      expectedCcy: "EUR",
+    },
+    {
+      label: "headerless raw statement text without Content-Type",
+      body: sampleLine,
+      headers: {} as Record<string, string>,
+      expectedCcy: "USD",
+    },
+    {
       label: "text/plain containing JSON object",
       body: JSON.stringify({ rawText: sampleLine, currency: "EUR" }),
       headers: { "Content-Type": "text/plain" },
@@ -307,5 +422,26 @@ describe("REST /api/v1/extract-statement parity and edge cases", () => {
       expect(res.json.ok).toBe(false);
       expect(res.json.example).toMatchObject({ rawText: expect.any(String) });
     }
+
+    // Explicit empty form key must still be rejected as 400
+    const emptyFormRes = await postRest("/api/v1/extract-statement", "rawText=", {
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
+    expect(emptyFormRes.status).toBe(400);
+    expect(emptyFormRes.json.ok).toBe(false);
+
+    // Deeply nested statement object exceeds MAX_UNWRAP_DEPTH and safely returns 400
+    let deepStmt: any = { rawText: sampleLine };
+    for (let i = 0; i < 20; i++) deepStmt = { statement: deepStmt };
+    const deepStmtRes = await postRest("/api/v1/extract-statement", JSON.stringify(deepStmt));
+    expect(deepStmtRes.status).toBe(400);
+    expect(deepStmtRes.json.ok).toBe(false);
+
+    // Prototype pollution via form-urlencoded JSON body is ignored
+    const formProtoRes = await postRest("/api/v1/extract-statement", protoOnly, {
+      "Content-Type": "application/x-www-form-urlencoded",
+    });
+    expect(formProtoRes.status).toBe(400);
+    expect(({} as any).polluted).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
 import { POLAR_PRODUCT_ID, validatePolarLicense } from "./polar";
-import { getPublicConfig } from "./pro";
+import { getPolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
@@ -16,7 +16,7 @@ import {
   normalizeJsonStatementLines,
   normalizeReconciliationArgs,
   parseExtractStatementBody,
-  parseJsonBounded,
+  parseReconcileRequestBody,
   unwrapToolArgs,
   type RawLineInput,
 } from "./engine/inputs";
@@ -386,7 +386,14 @@ const router = {
           return jsonResponse({ ok: false, error: "Polar is unavailable. Try again shortly." }, 503);
         }
         if (!valid) {
-          return jsonResponse({ ok: false, error: "Invalid or expired ClearRecon Pro license key." }, 402);
+          return jsonResponse(
+            {
+              ok: false,
+              error: "Invalid or expired ClearRecon Pro license key.",
+              checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
+            },
+            402
+          );
         }
 
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
@@ -431,7 +438,7 @@ const router = {
             {
               ok: false,
               error:
-                'Missing rawText: pass supplier PDF text, OCR lines, CSV, or email statement text in "rawText" (or "text" / "statementText"). Example: {"rawText":"2026-03-31 INV-1001 1250.00","defaultCurrency":"USD"}',
+                'Missing rawText: pass supplier PDF text, OCR lines, CSV, or email statement text in "rawText" (or "text" / "statementText" / "csvText" / Content-Type: text/plain). Example: {"rawText":"2026-03-31 INV-1001 1250.00","defaultCurrency":"USD"}',
               example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
             },
             400
@@ -483,53 +490,20 @@ const router = {
           statementLines: [{ reference: "INV-1001", amount: "1250.00" }],
           ledgerLines: [{ reference: "INV-1001", amount: "1250.00" }],
         };
+        const parsedReq = parseReconcileRequestBody(rawBody, contentType);
+        if (!parsedReq.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: parsedReq.error,
+              example: reconcileExample,
+            },
+            400
+          );
+        }
         let normalized;
         try {
-          let rawObj: Record<string, unknown>;
-          if (contentType.startsWith("application/x-www-form-urlencoded")) {
-            rawObj = Object.create(null) as Record<string, unknown>;
-            for (const [k, v] of new URLSearchParams(rawBody).entries()) {
-              if (k !== "__proto__" && k !== "constructor" && k !== "prototype" && rawObj[k] === undefined) {
-                rawObj[k] = v;
-              }
-            }
-          } else if (contentType.startsWith("text/")) {
-            const trimmed = rawBody.trim();
-            if (/^[\[{"']/.test(trimmed)) {
-              const parsedTextJson = parseJsonBounded(trimmed);
-              if (parsedTextJson.ok && parsedTextJson.value && typeof parsedTextJson.value === "object" && !Array.isArray(parsedTextJson.value)) {
-                rawObj = parsedTextJson.value as Record<string, unknown>;
-              } else {
-                rawObj = { statementCsv: rawBody };
-              }
-            } else {
-              rawObj = { statementCsv: rawBody };
-            }
-          } else {
-            const parsed = parseJsonBounded(rawBody || "{}");
-            if (!parsed.ok) {
-              return jsonResponse(
-                {
-                  ok: false,
-                  error: "Invalid JSON body. Send a JSON object with statementCsv/statementLines and ledgerCsv/ledgerLines.",
-                  example: reconcileExample,
-                },
-                400
-              );
-            }
-            if (!parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
-              return jsonResponse(
-                {
-                  ok: false,
-                  error: "Expected a JSON object with statementCsv/statementLines and ledgerCsv/ledgerLines.",
-                  example: reconcileExample,
-                },
-                400
-              );
-            }
-            rawObj = parsed.value as Record<string, unknown>;
-          }
-          normalized = normalizeReconciliationArgs(unwrapToolArgs(rawObj));
+          normalized = normalizeReconciliationArgs(unwrapToolArgs(parsedReq.rawObj));
         } catch {
           return jsonResponse(
             {
@@ -706,6 +680,8 @@ const router = {
               code: rpcRes.code,
               message: rpcRes.message,
               entitlement: rpcRes.entitlement,
+              checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
+              upgrade: proUpgrade(env),
             },
             402
           );
