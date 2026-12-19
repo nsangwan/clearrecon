@@ -153,7 +153,7 @@ export function parseJsonBounded(raw: string): { ok: true; value: unknown } | { 
   }
   for (let depth = 0; depth < MAX_JSON_UNWRAP_DEPTH && typeof value === "string"; depth++) {
     const trimmed = value.trim();
-    if (!trimmed || trimmed.length > MAX_JSON_STRING_BYTES || !/^[\[{"']/.test(trimmed)) break;
+    if (!trimmed || trimmed.length > MAX_JSON_STRING_BYTES || !/^[\[{"]/.test(trimmed)) break;
     try {
       value = JSON.parse(trimmed);
     } catch {
@@ -390,7 +390,7 @@ function unwrapRows(value: unknown, depth = 0): unknown {
 }
 
 function tryJsonRows(text: unknown): unknown {
-  if (typeof text !== "string" || !/^\s*[\[{"']/.test(text)) return undefined;
+  if (typeof text !== "string" || !/^\s*[\[{"]/.test(text)) return undefined;
   const parsed = parseJsonBounded(text);
   if (!parsed.ok) {
     // Bracketed headers can still be valid CSV.

@@ -282,4 +282,46 @@ describe("MCP tools/list examples, Polar upgrade URLs, and prototype-safe normal
       ledgerLines: [expect.any(Object)],
     });
   });
+
+  it("rejects oversized POST /mcp payloads (>1.5MB) with HTTP 413", async () => {
+    const env = createTestEnv();
+
+    // 1. Oversized Content-Length header
+    const headerOversizeRes = await worker.fetch(
+      new Request("https://clearrecon.pistacks.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": "1500001" },
+        body: "{}",
+      }),
+      env,
+      noopCtx
+    );
+    expect(headerOversizeRes.status).toBe(413);
+    expect(await headerOversizeRes.json()).toMatchObject({
+      jsonrpc: "2.0",
+      error: { code: -32600, message: expect.stringContaining("1500000") },
+    });
+
+    // 2. Oversized body without Content-Length header
+    const hugeBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "reconcile_vendor_statement", arguments: { statementRawText: "x".repeat(1_500_100) } },
+    });
+    const streamOversizeRes = await worker.fetch(
+      new Request("https://clearrecon.pistacks.com/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: hugeBody,
+      }),
+      env,
+      noopCtx
+    );
+    expect(streamOversizeRes.status).toBe(413);
+    expect(await streamOversizeRes.json()).toMatchObject({
+      jsonrpc: "2.0",
+      error: { code: -32600, message: expect.stringContaining("1500000") },
+    });
+  });
 });

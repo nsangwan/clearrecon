@@ -509,6 +509,47 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
   };
 }
 
+const MAX_MCP_BODY_BYTES = 1_500_000;
+
+async function readBoundedMcpBody(
+  request: Request,
+  maxBytes = MAX_MCP_BODY_BYTES
+): Promise<{ ok: true; text: string } | { ok: false }> {
+  const contentLength = Number.parseInt(request.headers.get("content-length") || "0", 10);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { ok: false };
+  }
+  if (!request.body) {
+    const text = await request.text();
+    return new TextEncoder().encode(text).byteLength > maxBytes ? { ok: false } : { ok: true, text };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
+
 export async function handleClearReconMcpPost(
   request: Request,
   env: Env,
@@ -517,9 +558,24 @@ export async function handleClearReconMcpPost(
   status: number;
   body: unknown | null;
 }> {
+  const bodyRead = await readBoundedMcpBody(request);
+  if (!bodyRead.ok) {
+    return {
+      status: 413,
+      body: {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32600,
+          message: `Request payload exceeds maximum size of ${MAX_MCP_BODY_BYTES} bytes.`,
+        },
+      },
+    };
+  }
+
   let payload: Record<string, unknown>;
   try {
-    payload = (await request.json()) as Record<string, unknown>;
+    payload = JSON.parse(bodyRead.text) as Record<string, unknown>;
   } catch {
     return {
       status: 400,
