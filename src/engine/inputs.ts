@@ -227,6 +227,7 @@ const EXTRACT_TEXT_KEYS = [
   "lines", "raw", "markdown", "data", "payload", "input",
 ] as const;
 
+const EXACT_EXTRACT_TEXT_KEYS = new Set<string>(EXTRACT_TEXT_KEYS);
 const NORMALIZED_EXTRACT_TEXT_KEYS = new Set(EXTRACT_TEXT_KEYS.map(normalizeFieldKey));
 const EXTRACT_CURRENCY_KEYS = ["defaultCurrency", "default_currency", "currency", "currencyCode", "currency_code", "ccy"] as const;
 const NORMALIZED_EXTRACT_CURRENCY_KEYS = new Set(EXTRACT_CURRENCY_KEYS.map(normalizeFieldKey));
@@ -257,7 +258,7 @@ function coerceExtractTextValue(value: unknown, depth = 0): { rawText: string; c
       const parsed = parseJsonBounded(trimmed);
       if (parsed.ok && isPlainObject(parsed.value)) {
         const nested = extractFieldsFromObject(parsed.value, depth + 1);
-        if (nested.rawText.trim()) return { rawText: nested.rawText, currency: nested.currency };
+        return { rawText: nested.rawText, currency: nested.currency };
       }
     }
     return { rawText: value };
@@ -275,7 +276,7 @@ function coerceExtractTextValue(value: unknown, depth = 0): { rawText: string; c
       }
     }
     for (const [key, nested] of Object.entries(value)) {
-      if (UNSAFE_KEYS.has(key)) continue;
+      if (UNSAFE_KEYS.has(key) || EXACT_EXTRACT_TEXT_KEYS.has(key)) continue;
       if (!NORMALIZED_EXTRACT_TEXT_KEYS.has(normalizeFieldKey(key))) continue;
       const candidate = coerceExtractTextValue(nested, depth + 1);
       if (candidate.rawText.trim()) {
@@ -307,7 +308,7 @@ function extractFieldsFromObject(
 
   if (!rawText) {
     for (const [key, value] of Object.entries(fields)) {
-      if (UNSAFE_KEYS.has(key)) continue;
+      if (UNSAFE_KEYS.has(key) || EXACT_EXTRACT_TEXT_KEYS.has(key)) continue;
       if (!NORMALIZED_EXTRACT_TEXT_KEYS.has(normalizeFieldKey(key))) continue;
       const candidate = coerceExtractTextValue(value, depth + 1);
       if (candidate.rawText.trim()) {

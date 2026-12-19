@@ -51,7 +51,10 @@ export function getPublicConfig(env: Env) {
   };
 }
 
-export function proUpgrade(env: Env) {
+export function proUpgrade(
+  env: Env,
+  publicBaseUrl = CLEARRECON_CANONICAL_ORIGIN
+) {
   return {
     plan: "ClearRecon Pro ($49/mo)",
     deliverables: [
@@ -60,7 +63,7 @@ export function proUpgrade(env: Env) {
       "Shareable vendor dispute packets (/dispute/:token) and saved vendor write-off rules",
       "Google Sheets add-on and hosted MCP endpoint",
     ],
-    checkoutUrl: getPolarCheckoutUrl(env),
+    checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
 }

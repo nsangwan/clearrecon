@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { parseExtractStatementBody } from "../src/engine/inputs";
 import { reconcileStatementVsLedger, type ReconcileInput } from "../src/engine/reconcile";
 import worker from "../src/index";
 import { OPS_INGEST_URL, type OpsEventPayload } from "../src/opsTelemetry";
@@ -204,6 +205,24 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
       checkoutUrl: polarUrl,
       upgrade: { checkoutUrl: polarUrl },
     });
+
+    // When POLAR_CHECKOUT_URL is unset on a non-canonical host, checkoutUrl and upgrade.checkoutUrl match
+    const fallbackEnv = createMinimalEnv({
+      RECON_WORKSPACE: paywallEnv.RECON_WORKSPACE,
+    });
+    const fallbackRes = await worker.fetch(
+      new Request("https://staging.example.com/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ statementCsv: sampleCsv, ledgerCsv: sampleCsv }),
+      }),
+      fallbackEnv,
+      noopCtx
+    );
+    expect(fallbackRes.status).toBe(402);
+    const fallbackJson = (await fallbackRes.json()) as any;
+    expect(fallbackJson.checkoutUrl).toBe("https://staging.example.com/pricing#upgrade-pro");
+    expect(fallbackJson.upgrade.checkoutUrl).toBe(fallbackJson.checkoutUrl);
   });
 
   it("preserves explicit statementOpening when falling back to unstructured text extraction", async () => {
@@ -436,6 +455,33 @@ describe("REST /api/v1/extract-statement parity and edge cases", () => {
     const deepStmtRes = await postRest("/api/v1/extract-statement", JSON.stringify(deepStmt));
     expect(deepStmtRes.status).toBe(400);
     expect(deepStmtRes.json.ok).toBe(false);
+
+    // Stringified empty JSON objects inside extract keys must not fall through as literal rawText
+    for (const emptyNestedJson of [
+      JSON.stringify({ statement: "{}" }),
+      JSON.stringify({ statement: JSON.stringify({ rawText: "" }) }),
+      JSON.stringify({ document: JSON.stringify({ text: "   " }) }),
+    ]) {
+      const nestedEmptyRes = await postRest("/api/v1/extract-statement", emptyNestedJson);
+      expect(nestedEmptyRes.status).toBe(400);
+      expect(nestedEmptyRes.json.ok).toBe(false);
+    }
+
+    // Nested empty exact-key tree does not cause exponential re-traversal (visits each key once per level)
+    let nestedEmptyTree: Record<string, unknown> = { rawText: "" };
+    for (let i = 0; i < 6; i++) {
+      nestedEmptyTree = { statement: nestedEmptyTree, document: nestedEmptyTree };
+    }
+    const nestedTreeRes = await postRest("/api/v1/extract-statement", JSON.stringify(nestedEmptyTree));
+    expect(nestedTreeRes.status).toBe(400);
+    expect(nestedTreeRes.json.ok).toBe(false);
+
+    // Direct parseExtractStatementBody verification: empty exact-key + case-variant sibling extracts cleanly
+    const siblingParsed = parseExtractStatementBody(
+      JSON.stringify({ statement: { rawText: "", "Csv-Text": sampleLine } }),
+      "application/json"
+    );
+    expect(siblingParsed).toEqual({ ok: true, rawText: sampleLine, defaultCurrency: "USD" });
 
     // Prototype pollution via form-urlencoded JSON body is ignored
     const formProtoRes = await postRest("/api/v1/extract-statement", protoOnly, {

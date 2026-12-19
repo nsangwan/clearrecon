@@ -681,7 +681,7 @@ const router = {
               message: rpcRes.message,
               entitlement: rpcRes.entitlement,
               checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
-              upgrade: proUpgrade(env),
+              upgrade: proUpgrade(env, publicBaseUrl),
             },
             402
           );
