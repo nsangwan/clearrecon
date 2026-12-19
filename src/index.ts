@@ -11,7 +11,15 @@ import {
   type SupplierResponseNote,
 } from "./do/workspaceStore";
 import { DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS, DEMO_STATEMENT_CSV, isSampleInput } from "./engine/demo";
-import { normalizeJsonLedgerLines, normalizeJsonStatementLines, normalizeReconciliationArgs, type RawLineInput } from "./engine/inputs";
+import {
+  normalizeJsonLedgerLines,
+  normalizeJsonStatementLines,
+  normalizeReconciliationArgs,
+  parseExtractStatementBody,
+  parseJsonBounded,
+  unwrapToolArgs,
+  type RawLineInput,
+} from "./engine/inputs";
 import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "./engine/reconcile";
 import type {
@@ -30,7 +38,7 @@ import {
   renderRobotsTxt,
   renderSitemapXml,
 } from "./distribution";
-import { handleClearReconMcpGetInfo, handleClearReconMcpPost, unwrapToolArgs } from "./mcp/server";
+import { handleClearReconMcpGetInfo, handleClearReconMcpPost } from "./mcp/server";
 import { renderDisputePacketHtml } from "./ui/disputePage";
 import {
   renderClearReconPricingPage,
@@ -93,14 +101,21 @@ function sanitizeWorkspaceId(raw: string | null | undefined): string {
   return cleaned.length >= 4 ? cleaned : generateSecureHexToken("anon", 8);
 }
 
+class PayloadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Request payload exceeds maximum size of ${maxBytes} bytes.`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 async function readBoundedText(request: Request, maxBytes = 1_500_000): Promise<string> {
   const contentLength = Number.parseInt(request.headers.get("content-length") || "0", 10);
   if (contentLength > maxBytes) {
-    throw new Error(`Request payload exceeds maximum size of ${maxBytes} bytes.`);
+    throw new PayloadTooLargeError(maxBytes);
   }
   const text = await request.text();
   if (text.length > maxBytes) {
-    throw new Error(`Request payload exceeds maximum size of ${maxBytes} bytes.`);
+    throw new PayloadTooLargeError(maxBytes);
   }
   return text;
 }
@@ -385,47 +400,19 @@ const router = {
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/extract-statement") {
         const rawBody = await readBoundedText(request);
-        const contentType = (request.headers.get("content-type") || "").toLowerCase();
-        let rawText = "";
-        let defaultCurrency = "USD";
-
-        if (contentType.startsWith("text/")) {
-          rawText = rawBody;
-        } else {
-          let parsedBody: unknown;
-          try {
-            parsedBody = JSON.parse(rawBody || "{}");
-          } catch {
-            return jsonResponse(
-              {
-                ok: false,
-                error: "Invalid JSON body. Send JSON with a rawText string or Content-Type: text/plain.",
-                example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
-              },
-              400
-            );
-          }
-          const fields =
-            parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)
-              ? unwrapToolArgs(parsedBody as Record<string, unknown>)
-              : {};
-          const textKeys = [
-            "rawText", "raw_text", "statementRawText", "statement_raw_text",
-            "statementText", "statement_text", "statementCsv", "statement_csv",
-            "text", "statement", "content", "csv",
-          ];
-          for (const key of textKeys) {
-            const val = fields[key];
-            if (typeof val === "string" && val.trim()) {
-              rawText = val;
-              break;
-            }
-          }
-          const ccyVal = fields.defaultCurrency ?? fields.default_currency ?? fields.currency;
-          if (typeof ccyVal === "string" && ccyVal.trim()) {
-            defaultCurrency = ccyVal.trim().toUpperCase();
-          }
+        const contentType = request.headers.get("content-type") || "";
+        const parsedExtract = parseExtractStatementBody(rawBody, contentType);
+        if (!parsedExtract.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: parsedExtract.error,
+              example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
+            },
+            400
+          );
         }
+        const { rawText, defaultCurrency } = parsedExtract;
 
         if (!rawText.trim()) {
           emitOps(ctx, request, {
@@ -486,94 +473,173 @@ const router = {
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/reconcile") {
         const rawBody = await readBoundedText(request);
+        const contentType = (request.headers.get("content-type") || "").toLowerCase();
+        const reconcileExample = {
+          isSample: true,
+          statementLines: [{ reference: "INV-1001", amount: "1250.00" }],
+          ledgerLines: [{ reference: "INV-1001", amount: "1250.00" }],
+        };
         let normalized;
         try {
-          const parsedBody = JSON.parse(rawBody || "{}");
-          if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-            throw new TypeError("Expected JSON object");
+          let rawObj: Record<string, unknown>;
+          if (contentType.startsWith("application/x-www-form-urlencoded")) {
+            rawObj = Object.create(null) as Record<string, unknown>;
+            for (const [k, v] of new URLSearchParams(rawBody).entries()) {
+              if (k !== "__proto__" && k !== "constructor" && k !== "prototype" && rawObj[k] === undefined) {
+                rawObj[k] = v;
+              }
+            }
+          } else if (contentType.startsWith("text/")) {
+            const trimmed = rawBody.trim();
+            if (/^[\[{"']/.test(trimmed)) {
+              const parsedTextJson = parseJsonBounded(trimmed);
+              if (parsedTextJson.ok && parsedTextJson.value && typeof parsedTextJson.value === "object" && !Array.isArray(parsedTextJson.value)) {
+                rawObj = parsedTextJson.value as Record<string, unknown>;
+              } else {
+                rawObj = { statementCsv: rawBody };
+              }
+            } else {
+              rawObj = { statementCsv: rawBody };
+            }
+          } else {
+            const parsed = parseJsonBounded(rawBody || "{}");
+            if (!parsed.ok) {
+              return jsonResponse(
+                {
+                  ok: false,
+                  error: "Invalid JSON body. Send a JSON object with statementCsv/statementLines and ledgerCsv/ledgerLines.",
+                  example: reconcileExample,
+                },
+                400
+              );
+            }
+            if (!parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+              return jsonResponse(
+                {
+                  ok: false,
+                  error: "Expected a JSON object with statementCsv/statementLines and ledgerCsv/ledgerLines.",
+                  example: reconcileExample,
+                },
+                400
+              );
+            }
+            rawObj = parsed.value as Record<string, unknown>;
           }
-          normalized = normalizeReconciliationArgs(unwrapToolArgs(parsedBody as Record<string, unknown>));
+          normalized = normalizeReconciliationArgs(unwrapToolArgs(rawObj));
         } catch {
-          return jsonResponse({ ok: false, error: "Invalid JSON or reconciliation rows." }, 400);
+          return jsonResponse(
+            {
+              ok: false,
+              error: "Invalid JSON or reconciliation rows. Supply statement and ledger rows with a reference and nonzero amount.",
+              example: reconcileExample,
+            },
+            400
+          );
         }
         const body = normalized as {
-          vendorName?: string;
-          currency?: string;
-          statementCutoffDate?: string;
+          vendorName?: unknown;
+          currency?: unknown;
+          statementCutoffDate?: unknown;
           forceLedgerFormat?: LedgerSourceFormat;
-          statementCsv?: string;
-          ledgerCsv?: string;
-          statementRawText?: string;
+          statementCsv?: unknown;
+          ledgerCsv?: unknown;
+          statementRawText?: unknown;
           statementLines?: RawLineInput[];
           ledgerLines?: RawLineInput[];
-          statementOpeningCents?: number;
-          ledgerOpeningCents?: number;
-          sessionId?: string;
-          isDemo?: boolean;
+          statementOpeningCents?: unknown;
+          ledgerOpeningCents?: unknown;
+          sessionId?: unknown;
+          isDemo?: unknown;
         };
 
-        const currency = (body.currency || "USD").toUpperCase();
+        const currency =
+          typeof body.currency === "string" && body.currency.trim()
+            ? body.currency.trim().toUpperCase()
+            : "USD";
         let statementLines: SupplierStatementLine[] = [];
         let ledgerLines: ApLedgerLine[] = [];
-        let statementOpeningCents = body.statementOpeningCents ?? 0;
-        let ledgerOpeningCents = body.ledgerOpeningCents ?? 0;
-        let detectedLedgerFormat: LedgerSourceFormat = body.forceLedgerFormat ?? "GENERIC_CSV";
+        const hasExplicitStmtOpening =
+          typeof body.statementOpeningCents === "number" && Number.isFinite(body.statementOpeningCents);
+        const hasExplicitLedOpening =
+          typeof body.ledgerOpeningCents === "number" && Number.isFinite(body.ledgerOpeningCents);
+        let statementOpeningCents = hasExplicitStmtOpening ? Math.trunc(body.statementOpeningCents as number) : 0;
+        let ledgerOpeningCents = hasExplicitLedOpening ? Math.trunc(body.ledgerOpeningCents as number) : 0;
+        const forceLedgerFormat =
+          typeof body.forceLedgerFormat === "string"
+            ? (body.forceLedgerFormat as LedgerSourceFormat)
+            : undefined;
+        let detectedLedgerFormat: LedgerSourceFormat = forceLedgerFormat ?? "GENERIC_CSV";
         const warnings: string[] = [];
 
-        if (Array.isArray(body.statementLines) && body.statementLines.length > 0) {
-          statementLines = normalizeJsonStatementLines(body.statementLines, currency);
-        } else if (typeof body.statementCsv === "string" && body.statementCsv.trim() !== "") {
-          const parsedStmt = parseStatementCsv(body.statementCsv, currency);
-          statementLines = parsedStmt.lines;
-          if (body.statementOpeningCents === undefined) {
-            statementOpeningCents = parsedStmt.openingBalanceCents;
-          }
-          warnings.push(...parsedStmt.warnings);
-          // Fallback to unstructured extractor if raw text was pasted into CSV field
-          if (statementLines.length === 0) {
+        try {
+          if (Array.isArray(body.statementLines) && body.statementLines.length > 0) {
+            statementLines = normalizeJsonStatementLines(body.statementLines, currency);
+          } else if (typeof body.statementCsv === "string" && body.statementCsv.trim() !== "") {
+            const parsedStmt = parseStatementCsv(body.statementCsv, currency);
+            statementLines = parsedStmt.lines;
+            if (!hasExplicitStmtOpening) {
+              statementOpeningCents = parsedStmt.openingBalanceCents;
+            }
+            warnings.push(...parsedStmt.warnings);
+            // Fallback to unstructured extractor if raw text was pasted into CSV field
+            if (statementLines.length === 0) {
+              const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+              const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
+              const ext = await extractUnstructuredStatement({
+                rawText: body.statementCsv,
+                defaultCurrency: currency,
+                ai: env.AI,
+                allowAi: budget.allowed,
+              });
+              statementLines = ext.lines;
+              if (!hasExplicitStmtOpening) {
+                statementOpeningCents = ext.openingBalanceCents;
+              }
+              if (ext.tokensUsed > 0) {
+                ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
+              }
+            }
+          } else if (
+            typeof body.statementRawText === "string" &&
+            body.statementRawText.trim() !== ""
+          ) {
             const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
             const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
             const ext = await extractUnstructuredStatement({
-              rawText: body.statementCsv,
+              rawText: body.statementRawText,
               defaultCurrency: currency,
               ai: env.AI,
               allowAi: budget.allowed,
             });
             statementLines = ext.lines;
-            statementOpeningCents = ext.openingBalanceCents;
+            if (!hasExplicitStmtOpening) {
+              statementOpeningCents = ext.openingBalanceCents;
+            }
             if (ext.tokensUsed > 0) {
               ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
             }
           }
-        } else if (
-          typeof body.statementRawText === "string" &&
-          body.statementRawText.trim() !== ""
-        ) {
-          const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-          const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
-          const ext = await extractUnstructuredStatement({
-            rawText: body.statementRawText,
-            defaultCurrency: currency,
-            ai: env.AI,
-            allowAi: budget.allowed,
-          });
-          statementLines = ext.lines;
-          statementOpeningCents = ext.openingBalanceCents;
-          if (ext.tokensUsed > 0) {
-            ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
-          }
-        }
 
-        if (Array.isArray(body.ledgerLines) && body.ledgerLines.length > 0) {
-          ledgerLines = normalizeJsonLedgerLines(body.ledgerLines, currency);
-        } else if (typeof body.ledgerCsv === "string" && body.ledgerCsv.trim() !== "") {
-          const parsedLed = parseLedgerInput(body.ledgerCsv, body.forceLedgerFormat, currency);
-          ledgerLines = parsedLed.lines;
-          detectedLedgerFormat = parsedLed.format;
-          if (body.ledgerOpeningCents === undefined) {
-            ledgerOpeningCents = parsedLed.openingBalanceCents;
+          if (Array.isArray(body.ledgerLines) && body.ledgerLines.length > 0) {
+            ledgerLines = normalizeJsonLedgerLines(body.ledgerLines, currency);
+          } else if (typeof body.ledgerCsv === "string" && body.ledgerCsv.trim() !== "") {
+            const parsedLed = parseLedgerInput(body.ledgerCsv, forceLedgerFormat, currency);
+            ledgerLines = parsedLed.lines;
+            detectedLedgerFormat = parsedLed.format;
+            if (!hasExplicitLedOpening) {
+              ledgerOpeningCents = parsedLed.openingBalanceCents;
+            }
+            warnings.push(...parsedLed.warnings);
           }
-          warnings.push(...parsedLed.warnings);
+        } catch {
+          return jsonResponse(
+            {
+              ok: false,
+              error: "Invalid reconciliation row data. Ensure each row has a valid decimal amount, amountCents, or debit/credit value.",
+              example: reconcileExample,
+            },
+            400
+          );
         }
 
         if (statementLines.length === 0 && ledgerLines.length === 0) {
@@ -592,25 +658,21 @@ const router = {
               ok: false,
               error:
                 'No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays. Example: {"isSample":true,"statementLines":[{"reference":"INV-1001","amount":"1250.00"}],"ledgerLines":[{"reference":"INV-1001","amount":"1250.00"}]}',
-              example: {
-                isSample: true,
-                statementLines: [{ reference: "INV-1001", amount: "1250.00" }],
-                ledgerLines: [{ reference: "INV-1001", amount: "1250.00" }],
-              },
+              example: reconcileExample,
             },
             400
           );
         }
 
         const vendorName =
-          body.vendorName?.trim() ||
+          (typeof body.vendorName === "string" && body.vendorName.trim()) ||
           ledgerLines.find((l) => l.vendorName)?.vendorName ||
           "Supplier";
         const isBuiltInDemo =
           body.isDemo === true &&
           !body.statementLines?.length && !body.ledgerLines?.length &&
           typeof body.ledgerCsv === "string" &&
-          Object.values(DEMO_LEDGERS).some(({ csv }) => csv === body.ledgerCsv?.trim()) &&
+          Object.values(DEMO_LEDGERS).some(({ csv }) => csv === (body.ledgerCsv as string).trim()) &&
           typeof body.statementCsv === "string" &&
           body.statementCsv.trim() === (currency === "INR" ? DEMO_INR_STATEMENT_CSV : DEMO_STATEMENT_CSV);
 
@@ -618,10 +680,11 @@ const router = {
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const rpcRes = await wsStub.runReconciliation({
           workspaceId,
-          sessionId: body.sessionId,
+          sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
           vendorName,
           currency,
-          statementCutoffDate: body.statementCutoffDate,
+          statementCutoffDate:
+            typeof body.statementCutoffDate === "string" ? body.statementCutoffDate : undefined,
           statementOpeningCents,
           ledgerOpeningCents,
           detectedLedgerFormat,
@@ -996,6 +1059,9 @@ const router = {
 
       return jsonResponse({ ok: false, error: `Route not found: ${method} ${pathname}` }, 404);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        return jsonResponse({ ok: false, error: error.message }, 413);
+      }
       const message = error instanceof Error ? error.message : "Unexpected internal error";
       emitOps(ctx, request, {
         app: OPS_APP,

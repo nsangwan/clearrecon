@@ -4,21 +4,39 @@ import type { ApLedgerLine, StatementLineType, SupplierStatementLine } from "./t
 
 type Fields = Record<string, unknown>;
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_UNWRAP_DEPTH = 8;
+const MAX_JSON_UNWRAP_DEPTH = 3;
+const TOOL_ARG_WRAPPERS = ["input", "data", "payload", "body", "params", "arguments"] as const;
+
 export const inputAliases = {
-  statementCsv: ["statement_csv", "supplier_csv", "supplierCsv", "vendor_csv", "vendorCsv"],
+  statementCsv: [
+    "statement_csv", "supplier_csv", "supplierCsv", "vendor_csv", "vendorCsv",
+    "supplier_statement_csv", "supplierStatementCsv", "vendor_statement_csv", "vendorStatementCsv",
+    "statement_tsv", "statementTsv",
+  ],
   statementRawText: ["statement_raw_text", "statementText", "statement_text"],
   statementLines: [
     "statement_lines", "statement_rows", "statementRows", "vendor_rows", "vendorRows",
     "supplier_lines", "supplierLines", "supplier_rows", "supplierRows", "vendor_lines", "vendorLines",
     "statement_items", "statementItems", "statement_entries", "statementEntries",
     "statement_transactions", "statementTransactions",
+    "supplier_items", "supplierItems", "supplier_entries", "supplierEntries",
+    "supplier_transactions", "supplierTransactions",
+    "vendor_items", "vendorItems", "vendor_entries", "vendorEntries",
+    "vendor_transactions", "vendorTransactions",
   ],
-  ledgerCsv: ["ledger_csv", "ap_csv", "apCsv", "books_csv", "booksCsv"],
+  ledgerCsv: [
+    "ledger_csv", "ap_csv", "apCsv", "books_csv", "booksCsv",
+    "ap_ledger_csv", "apLedgerCsv", "erp_ledger_csv", "erpLedgerCsv", "erp_csv", "erpCsv",
+    "ledger_tsv", "ledgerTsv",
+  ],
   ledgerRawText: ["ledger_raw_text", "ledgerText", "ledger_text"],
   ledgerLines: [
     "ledger_lines", "ledger_rows", "ledgerRows", "ap_rows", "apRows", "ap_lines", "apLines",
     "ledger_items", "ledgerItems", "ledger_entries", "ledgerEntries",
     "ledger_transactions", "ledgerTransactions",
+    "ap_items", "apItems", "ap_entries", "apEntries", "ap_transactions", "apTransactions",
   ],
   vendorName: ["vendor_name"],
   statementCutoffDate: ["statement_cutoff_date"],
@@ -37,8 +55,14 @@ export const inputAliases = {
 };
 
 export const sideAliases = {
-  statement: ["statement", "supplierStatement", "supplier_statement", "vendorStatement", "vendor_statement"],
-  ledger: ["ledger", "apLedger", "ap_ledger", "erpLedger", "erp_ledger", "books"],
+  statement: [
+    "statement", "supplierStatement", "supplier_statement", "vendorStatement", "vendor_statement",
+    "statementData", "statement_data", "supplierData", "supplier_data", "vendorData", "vendor_data",
+  ],
+  ledger: [
+    "ledger", "apLedger", "ap_ledger", "erpLedger", "erp_ledger", "books",
+    "ledgerData", "ledger_data", "apData", "ap_data", "erpData", "erp_data",
+  ],
 };
 
 export const lineAliases = {
@@ -95,8 +119,225 @@ const NORMALIZED_LINE_KEY_MAP: Record<string, string> = (() => {
   return map;
 })();
 
+const NORMALIZED_INPUT_KEY_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = Object.create(null);
+  for (const [canonical, names] of Object.entries(inputAliases)) {
+    map[normalizeFieldKey(canonical)] = canonical;
+    for (const name of names) {
+      map[normalizeFieldKey(name)] ??= canonical;
+    }
+  }
+  for (const names of Object.values(sideAliases)) {
+    for (const name of names) {
+      map[normalizeFieldKey(name)] ??= name;
+    }
+  }
+  for (const base of ["currency", "rows", "transactions", "sessionId", "isDemo"]) {
+    map[normalizeFieldKey(base)] = base;
+  }
+  return map;
+})();
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseJsonBounded(raw: string): { ok: true; value: unknown } | { ok: false } {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { ok: false };
+  }
+  for (let depth = 0; depth < MAX_JSON_UNWRAP_DEPTH && typeof value === "string"; depth++) {
+    const trimmed = value.trim();
+    if (!/^[\[{]/.test(trimmed)) break;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      break;
+    }
+  }
+  return { ok: true, value };
+}
+
+export function unwrapToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  // Preserve outer options, prefer explicit top-level fields on conflicts,
+  // bound nesting depth, decode stringified wrapper objects, and stay prototype-safe.
+  const fields = Object.create(null) as Record<string, unknown>;
+  let layer: Record<string, unknown> | undefined = args;
+  for (let depth = 0; layer && depth < MAX_UNWRAP_DEPTH; depth++) {
+    const current: Record<string, unknown> = layer;
+    let nextLayer: Record<string, unknown> | undefined;
+    let unwrappedKey: string | undefined;
+
+    for (const key of TOOL_ARG_WRAPPERS) {
+      if (!Object.hasOwn(current, key)) continue;
+      const candidate = current[key];
+      if (isPlainObject(candidate)) {
+        nextLayer = candidate;
+        unwrappedKey = key;
+        break;
+      }
+      if (typeof candidate === "string" && /^\s*\{/.test(candidate)) {
+        const parsed = parseJsonBounded(candidate);
+        if (parsed.ok && isPlainObject(parsed.value)) {
+          nextLayer = parsed.value;
+          unwrappedKey = key;
+          break;
+        }
+      }
+    }
+
+    for (const [key, value] of Object.entries(current)) {
+      if (UNSAFE_KEYS.has(key) || key === unwrappedKey) continue;
+      fields[key] ??= value;
+    }
+
+    layer = nextLayer;
+  }
+  return fields;
+}
+
+const EXTRACT_TEXT_KEYS = [
+  "rawText", "raw_text", "statementRawText", "statement_raw_text",
+  "statementText", "statement_text", "statementCsv", "statement_csv",
+  "statementTsv", "statement_tsv", "supplierCsv", "supplier_csv",
+  "vendorCsv", "vendor_csv", "text", "statement", "supplierStatement",
+  "supplier_statement", "vendorStatement", "vendor_statement",
+  "content", "csv", "tsv", "body", "document", "documentText", "document_text",
+  "ocrText", "ocr_text", "pdfText", "pdf_text", "emailText", "email_text",
+  "lines", "raw", "markdown", "data", "payload", "input",
+] as const;
+
+const NORMALIZED_EXTRACT_TEXT_KEYS = new Set(EXTRACT_TEXT_KEYS.map(normalizeFieldKey));
+const EXTRACT_NESTED_TEXT_KEYS = ["rawText", "raw_text", "text", "csv", "tsv", "content", "body", "lines"] as const;
+const EXTRACT_CURRENCY_KEYS = ["defaultCurrency", "default_currency", "currency", "currencyCode", "currency_code", "ccy"] as const;
+const NORMALIZED_EXTRACT_CURRENCY_KEYS = new Set(EXTRACT_CURRENCY_KEYS.map(normalizeFieldKey));
+
+function coerceExtractTextValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === "string")) {
+    return (value as string[]).map((s) => s.trim()).filter(Boolean).join("\n");
+  }
+  if (isPlainObject(value)) {
+    for (const key of EXTRACT_NESTED_TEXT_KEYS) {
+      if (!Object.hasOwn(value, key)) continue;
+      const nested = value[key];
+      if (typeof nested === "string" && nested.trim()) return nested;
+      if (Array.isArray(nested) && nested.length > 0 && nested.every((entry) => typeof entry === "string")) {
+        return (nested as string[]).map((s) => s.trim()).filter(Boolean).join("\n");
+      }
+    }
+  }
+  return "";
+}
+
+function extractFieldsFromObject(obj: Record<string, unknown>): { rawText: string; defaultCurrency: string } {
+  const fields = unwrapToolArgs(obj);
+  let rawText = "";
+  let defaultCurrency = "USD";
+
+  for (const key of EXTRACT_TEXT_KEYS) {
+    if (!Object.hasOwn(fields, key)) continue;
+    const candidate = coerceExtractTextValue(fields[key]);
+    if (candidate.trim()) {
+      rawText = candidate;
+      break;
+    }
+  }
+
+  if (!rawText) {
+    for (const [key, value] of Object.entries(fields)) {
+      if (UNSAFE_KEYS.has(key)) continue;
+      if (!NORMALIZED_EXTRACT_TEXT_KEYS.has(normalizeFieldKey(key))) continue;
+      const candidate = coerceExtractTextValue(value);
+      if (candidate.trim()) {
+        rawText = candidate;
+        break;
+      }
+    }
+  }
+
+  for (const key of EXTRACT_CURRENCY_KEYS) {
+    if (!Object.hasOwn(fields, key)) continue;
+    const val = fields[key];
+    if (typeof val === "string" && val.trim()) {
+      defaultCurrency = val.trim().toUpperCase();
+      break;
+    }
+  }
+
+  if (defaultCurrency === "USD") {
+    for (const [key, value] of Object.entries(fields)) {
+      if (UNSAFE_KEYS.has(key)) continue;
+      if (!NORMALIZED_EXTRACT_CURRENCY_KEYS.has(normalizeFieldKey(key))) continue;
+      if (typeof value === "string" && value.trim()) {
+        defaultCurrency = value.trim().toUpperCase();
+        break;
+      }
+    }
+  }
+
+  return { rawText, defaultCurrency };
+}
+
+export function parseExtractStatementBody(
+  rawBody: string,
+  contentTypeHeader: string
+): { ok: true; rawText: string; defaultCurrency: string } | { ok: false; error: string } {
+  const contentType = contentTypeHeader.toLowerCase();
+
+  if (contentType.startsWith("text/")) {
+    const trimmed = rawBody.trim();
+    if (trimmed.startsWith("{")) {
+      const parsed = parseJsonBounded(trimmed);
+      if (parsed.ok && isPlainObject(parsed.value)) {
+        const extracted = extractFieldsFromObject(parsed.value);
+        if (extracted.rawText.trim()) return { ok: true, ...extracted };
+      }
+    }
+    return { ok: true, rawText: rawBody, defaultCurrency: "USD" };
+  }
+
+  if (contentType.startsWith("application/x-www-form-urlencoded")) {
+    const formObj = Object.create(null) as Record<string, unknown>;
+    for (const [k, v] of new URLSearchParams(rawBody).entries()) {
+      if (!UNSAFE_KEYS.has(k) && formObj[k] === undefined) formObj[k] = v;
+    }
+    return { ok: true, ...extractFieldsFromObject(formObj) };
+  }
+
+  if (!rawBody.trim()) {
+    return { ok: true, rawText: "", defaultCurrency: "USD" };
+  }
+
+  const parsed = parseJsonBounded(rawBody);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error: "Invalid JSON body. Send JSON with a rawText string or Content-Type: text/plain.",
+    };
+  }
+
+  if (typeof parsed.value === "string") {
+    return { ok: true, rawText: parsed.value, defaultCurrency: "USD" };
+  }
+  if (Array.isArray(parsed.value)) {
+    const joined = coerceExtractTextValue(parsed.value);
+    return { ok: true, rawText: joined, defaultCurrency: "USD" };
+  }
+  if (isPlainObject(parsed.value)) {
+    return { ok: true, ...extractFieldsFromObject(parsed.value) };
+  }
+  return { ok: true, rawText: "", defaultCurrency: "USD" };
+}
+
 function canonicalize(input: Fields, aliases: Record<string, string[]>) {
-  const result: Fields = Object.assign(Object.create(null), input);
+  const result: Fields = Object.create(null);
+  for (const [key, value] of Object.entries(input)) {
+    if (!UNSAFE_KEYS.has(key)) result[key] = value;
+  }
   for (const [key, names] of Object.entries(aliases)) {
     for (const name of names) {
       if (result[name] !== undefined) result[key] ??= result[name];
@@ -108,7 +349,10 @@ function canonicalize(input: Fields, aliases: Record<string, string[]>) {
 function unwrapRows(value: unknown): unknown {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const wrapper = value as Fields;
-    for (const key of ["rows", "transactions", "lines", "entries", "items", "invoices", "records", "data"]) {
+    for (const key of [
+      "rows", "transactions", "lines", "entries", "items", "invoices", "records", "data",
+      "csv", "tsv", "text", "rawText", "raw_text", "content",
+    ]) {
       if (Object.hasOwn(wrapper, key) && wrapper[key] != null) return wrapper[key];
     }
     throw new TypeError("Expected a row wrapper");
@@ -167,6 +411,15 @@ function hasInput(value: unknown) {
 
 export function normalizeReconciliationArgs(input: Fields): Fields {
   const args = canonicalize(input, inputAliases);
+  // Fold case/hyphen/space-variant own top-level keys (e.g. "StatementCsv", "ledger-lines")
+  // without touching inherited prototype properties.
+  for (const [key, value] of Object.entries(input)) {
+    if (UNSAFE_KEYS.has(key) || value === undefined) continue;
+    const canonical = NORMALIZED_INPUT_KEY_MAP[normalizeFieldKey(key)];
+    if (canonical && args[canonical] === undefined) {
+      args[canonical] = value;
+    }
+  }
   for (const key of ["statementOpening", "ledgerOpening", "maxWriteOff"]) {
     const value = args[key];
     const cents = key + "Cents";

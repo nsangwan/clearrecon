@@ -4,7 +4,7 @@ import { extractStatementDeterministic, parseLedgerInput } from "../ai/extractor
 import { formatCents } from "../engine/money";
 import {
   inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
-  normalizeJsonStatementLines, normalizeJsonLedgerLines, type RawLineInput,
+  normalizeJsonStatementLines, normalizeJsonLedgerLines, unwrapToolArgs, type RawLineInput,
 } from "../engine/inputs";
 import { parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
@@ -201,21 +201,7 @@ export const CLEARRECON_MCP_TOOLS = [
   },
 ];
 
-export function unwrapToolArgs(args: Record<string, unknown>) {
-  // Preserve outer options and prefer explicit top-level fields on conflicts.
-  const fields = Object.create(null) as Record<string, unknown>;
-  let layer: Record<string, unknown> | undefined = args;
-  while (layer) {
-    for (const [key, value] of Object.entries(layer)) {
-      if (!wrappers.includes(key)) fields[key] ??= value;
-    }
-    const current: Record<string, unknown> = layer;
-    layer = wrappers.filter(key => Object.hasOwn(current, key)).map(key => current[key]).find(
-      (value): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
-    );
-  }
-  return fields;
-}
+export { unwrapToolArgs };
 
 function hasReconciliationData(args: Record<string, unknown>) {
   // Normalization has already folded aliases, side wrappers and ledgerRawText into these fields.
