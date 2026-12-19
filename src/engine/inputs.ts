@@ -7,7 +7,8 @@ type Fields = Record<string, unknown>;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_UNWRAP_DEPTH = 8;
 const MAX_JSON_UNWRAP_DEPTH = 3;
-const TOOL_ARG_WRAPPERS = ["input", "data", "payload", "body", "params", "arguments"] as const;
+const MAX_JSON_STRING_BYTES = 1_500_000;
+const TOOL_ARG_WRAPPERS = ["input", "data", "payload", "body", "params", "arguments", "args"] as const;
 
 export const inputAliases = {
   statementCsv: [
@@ -143,6 +144,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseJsonBounded(raw: string): { ok: true; value: unknown } | { ok: false } {
+  if (raw.length > MAX_JSON_STRING_BYTES) return { ok: false };
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -151,7 +153,7 @@ export function parseJsonBounded(raw: string): { ok: true; value: unknown } | { 
   }
   for (let depth = 0; depth < MAX_JSON_UNWRAP_DEPTH && typeof value === "string"; depth++) {
     const trimmed = value.trim();
-    if (!/^[\[{]/.test(trimmed)) break;
+    if (!trimmed || trimmed.length > MAX_JSON_STRING_BYTES || !/^[\[{"']/.test(trimmed)) break;
     try {
       value = JSON.parse(trimmed);
     } catch {
@@ -346,14 +348,41 @@ function canonicalize(input: Fields, aliases: Record<string, string[]>) {
   return result;
 }
 
-function unwrapRows(value: unknown): unknown {
+const ROW_WRAPPER_KEYS = [
+  "rows", "transactions", "lines", "entries", "items", "invoices", "records", "data",
+  "bills", "payments", "vouchers", "documents",
+  "statementLines", "statement_lines", "statementRows", "statement_rows",
+  "statementCsv", "statement_csv", "statementText", "statement_text",
+  "statementRawText", "statement_raw_text",
+  "ledgerLines", "ledger_lines", "ledgerRows", "ledger_rows",
+  "ledgerCsv", "ledger_csv", "ledgerText", "ledger_text",
+  "ledgerRawText", "ledger_raw_text",
+  "csv", "tsv", "text", "rawText", "raw_text", "content",
+  "payload", "input", "body", "params", "arguments", "args",
+] as const;
+
+function looksLikeSingleRowObject(wrapper: Fields): boolean {
+  for (const key of Object.keys(wrapper)) {
+    if (UNSAFE_KEYS.has(key)) continue;
+    const canonical = NORMALIZED_LINE_KEY_MAP[normalizeFieldKey(key)];
+    if (canonical && (canonical === "amount" || canonical === "amountCents" || canonical === "debit" || canonical === "credit" || canonical === "reference")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function unwrapRows(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_UNWRAP_DEPTH) return value;
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const wrapper = value as Fields;
-    for (const key of [
-      "rows", "transactions", "lines", "entries", "items", "invoices", "records", "data",
-      "csv", "tsv", "text", "rawText", "raw_text", "content",
-    ]) {
-      if (Object.hasOwn(wrapper, key) && wrapper[key] != null) return wrapper[key];
+    for (const key of ROW_WRAPPER_KEYS) {
+      if (Object.hasOwn(wrapper, key) && wrapper[key] != null) {
+        return unwrapRows(wrapper[key], depth + 1);
+      }
+    }
+    if (looksLikeSingleRowObject(wrapper)) {
+      return [wrapper];
     }
     throw new TypeError("Expected a row wrapper");
   }
@@ -361,13 +390,16 @@ function unwrapRows(value: unknown): unknown {
 }
 
 function tryJsonRows(text: unknown): unknown {
-  if (typeof text !== "string" || !/^\s*[\[{]/.test(text)) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
+  if (typeof text !== "string" || !/^\s*[\[{"']/.test(text)) return undefined;
+  const parsed = parseJsonBounded(text);
+  if (!parsed.ok) {
     // Bracketed headers can still be valid CSV.
     return undefined;
   }
+  if (Array.isArray(parsed.value) || isPlainObject(parsed.value)) {
+    return parsed.value;
+  }
+  return undefined;
 }
 
 function normalizeRow(item: unknown): Fields {
@@ -457,7 +489,18 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
       if (!trimmed) {
         items = [];
       } else if (/^[\[{]/.test(trimmed)) {
-        items = JSON.parse(trimmed);
+        const parsed = parseJsonBounded(trimmed);
+        if (!parsed.ok) throw new SyntaxError("Invalid JSON rows");
+        items = parsed.value;
+      } else if (/^"/.test(trimmed)) {
+        const parsed = parseJsonBounded(trimmed);
+        if (parsed.ok && (Array.isArray(parsed.value) || isPlainObject(parsed.value))) {
+          items = parsed.value;
+        } else {
+          if (!hasInput(args[csv])) args[csv] = parsed.ok && typeof parsed.value === "string" ? parsed.value : items;
+          delete args[key];
+          continue;
+        }
       } else {
         if (!hasInput(args[csv])) args[csv] = items;
         delete args[key];
@@ -481,7 +524,25 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
     if (items == null) continue;
     if (!Array.isArray(items)) throw new TypeError("Expected a row array");
     if (items.length > 0 && items.every(entry => typeof entry === "string")) {
-      const joined = (items as string[]).map(s => s.trim()).filter(Boolean).join("\n");
+      const strEntries = (items as string[]).map(s => s.trim()).filter(Boolean);
+      if (strEntries.length > 0 && strEntries.every(s => s.startsWith("{"))) {
+        const parsedRows: unknown[] = [];
+        let allJsonObjects = true;
+        for (const s of strEntries) {
+          const parsed = parseJsonBounded(s);
+          if (parsed.ok && isPlainObject(parsed.value)) {
+            parsedRows.push(parsed.value);
+          } else {
+            allJsonObjects = false;
+            break;
+          }
+        }
+        if (allJsonObjects) {
+          args[key] = parsedRows.map(normalizeRow);
+          continue;
+        }
+      }
+      const joined = strEntries.join("\n");
       if (joined && !hasInput(args[csv])) args[csv] = joined;
       delete args[key];
       continue;

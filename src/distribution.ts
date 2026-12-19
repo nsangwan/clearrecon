@@ -71,6 +71,7 @@ export function buildClearReconMcpManifest(env: Env) {
     homepage: origin,
     pricingUrl: `${origin}/pricing`,
     llmsTxtUrl: `${origin}/llms.txt`,
+    serverCardUrl: `${origin}/.well-known/mcp/server-card.json`,
     transport: {
       type: "streamable-http",
       url: `${origin}/mcp`,
@@ -116,6 +117,51 @@ export function buildClearReconMcpManifest(env: Env) {
         },
       },
     },
+  };
+}
+
+export function buildClearReconMcpServerCard(env: Env) {
+  const origin = CLEARRECON_CANONICAL_ORIGIN;
+  const polarCheckoutUrl = getPolarCheckoutUrl(env, origin);
+
+  return {
+    serverInfo: {
+      name: registry.name,
+      title: registry.title,
+      version: registry.version,
+      description: registry.description,
+      websiteUrl: origin,
+      icons: registry.icons,
+    },
+    mcpEndpoint: `${origin}/mcp`,
+    transport: {
+      type: "streamable-http",
+      endpoint: `${origin}/mcp`,
+    },
+    capabilities: {
+      tools: {
+        listChanged: false,
+      },
+    },
+    authentication: {
+      type: "none",
+      documentation: `${origin}/llms.txt`,
+    },
+    discovery: {
+      mcpManifest: `${origin}/.well-known/mcp.json`,
+      serverCard: `${origin}/.well-known/mcp/server-card.json`,
+      llmsTxt: `${origin}/llms.txt`,
+    },
+    pricing: {
+      freeTier:
+        "Unlimited built-in ERP demos + free deterministic MCP tool invocations + 1 free persisted custom workspace reconciliation",
+      proPlan: "ClearRecon Pro ($49/mo)",
+      checkoutUrl: polarCheckoutUrl,
+      pricingUrl: `${origin}/pricing`,
+      wiseB2bInvoiceUrl: `${origin}/pricing#upgrade-pro`,
+      wiseB2bInvoiceEndpoint: `${origin}/api/v1/lead`,
+    },
+    tools: CLEARRECON_MCP_TOOLS,
   };
 }
 
@@ -197,10 +243,18 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 ## Streamable HTTP MCP Server for AI Accounting Agents (\`${origin}/mcp\`)
 
 - **MCP Endpoint:** \`${origin}/mcp\` (JSON-RPC 2.0 Streamable HTTP, Protocol \`${CLEARRECON_MCP_PROTOCOL_VERSION}\`)
+- **MCP Server Card:** \`${origin}/.well-known/mcp/server-card.json\`
 - **MCP Registry Manifest:** \`${origin}/.well-known/mcp.json\`
 - **Tools Exposed:**
   1. \`reconcile_vendor_statement\` — Runs the deterministic 5-pass integer-cent engine on CSV/TSV strings, unstructured statement text, or typed \`statementLines\` + \`ledgerLines\` arrays across Tally, Xero, QuickBooks Online, Zoho Books, or Generic CSV.
   2. \`summarize_discrepancies\` — Generates an executive AP closing & audit summary with penny-verified Balance Proof equation, action buckets (missing PDFs to request, duplicate charges to reject, unapplied credits, wire fee write-offs, payments in transit), ready-to-send supplier email copy, and ERP import CSV (\`TALLY\`, \`XERO\`, or \`QUICKBOOKS_ONLINE\`).
+
+## Pricing & Upgrade (Polar Checkout & Wise B2B Invoice)
+
+- **ClearRecon Pro ($49/mo) Polar Checkout:** ${polarUrl}
+- **Pricing & Wise B2B Invoice Request Page:** ${origin}/pricing#upgrade-pro (supports USD, EUR, GBP, CAD)
+- **Live Pricing Config API:** \`GET ${origin}/api/v1/config\`
+- **Wise B2B Invoice API:** \`POST ${origin}/api/v1/lead\`
 
 ### Claude Desktop / Cursor MCP Configuration
 \`\`\`json

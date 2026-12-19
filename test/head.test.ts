@@ -10,6 +10,7 @@ describe("HEAD requests", () => {
   it.each([
     ["/", 200],
     ["/llms.txt", 200],
+    ["/.well-known/mcp/server-card.json", 200],
     ["/pricing", 200],
     ["/api/health", 200],
     ["/missing", 404],

@@ -4,7 +4,7 @@ import { extractStatementDeterministic, parseLedgerInput } from "../ai/extractor
 import { formatCents } from "../engine/money";
 import {
   inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
-  normalizeJsonStatementLines, normalizeJsonLedgerLines, unwrapToolArgs, type RawLineInput,
+  normalizeJsonStatementLines, normalizeJsonLedgerLines, parseJsonBounded, unwrapToolArgs, type RawLineInput,
 } from "../engine/inputs";
 import { parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
@@ -181,7 +181,7 @@ export const CLEARRECON_MCP_TOOLS = [
     name: "summarize_discrepancies",
     ...readOnlyTool("Summarize Discrepancies"),
     description:
-      "Summarizes AP reconciliation discrepancies from either a ReconciliationResult object or raw supplier statement + AP ledger inputs. Returns the penny-verified Balance Proof equation, categorized action buckets (missing supplier invoices needing PDF copies, duplicate charges to reject, unapplied credit notes, wire/FX variances, payments in transit), a ready-to-send vendor AR follow-up email draft, and an ERP adjustment CSV (TALLY, XERO, or QUICKBOOKS_ONLINE).",
+      "Summarizes AP reconciliation discrepancies from either a ReconciliationResult object or raw supplier statement + AP ledger inputs. Returns the penny-verified Balance Proof equation, categorized action buckets (missing supplier invoices needing PDF copies, duplicate charges to reject, unapplied credit notes, wire/FX variances, payments in transit), a ready-to-send vendor AR follow-up email draft, and an ERP adjustment CSV (TALLY, XERO, or QUICKBOOKS_ONLINE). Example arguments\n" + JSON.stringify(exampleArgs),
     inputSchema: {
       type: "object",
       properties: withAliases({
@@ -319,6 +319,7 @@ function invalidToolInput(
   id: unknown,
   tool: "reconcile_vendor_statement" | "summarize_discrepancies",
   rule: "MCP_PARSE_EMPTY_LINES" | "MCP_PARSE_INVALID_LINES" | "MCP_INVALID_RECONCILIATION_RESULT",
+  env: Env,
   onOpsEvent?: (event: OpsEventPayload) => void
 ) {
   const summary = tool === "summarize_discrepancies";
@@ -329,6 +330,7 @@ function invalidToolInput(
     ...inputAliases.ledgerLines, ...inputAliases.ledgerCsv, ...inputAliases.ledgerRawText,
     ...sideAliases.statement, ...sideAliases.ledger, "rows", "transactions", ...wrappers,
   ];
+  const upgrade = proUpgrade(env);
   const repairHint = {
     rule,
     acceptedFields,
@@ -344,6 +346,7 @@ function invalidToolInput(
   const message = [
     `Invalid params. ${repairHint.recommendedAction}`,
     `Accepted fields include ${acceptedFields.join(", ")}.`,
+    `Upgrade to ${upgrade.plan}: ${upgrade.checkoutUrl}.`,
     `Example arguments\n${JSON.stringify(repairHint.minimalExample)}`,
   ].join(" ");
   onOpsEvent?.({
@@ -356,7 +359,7 @@ function invalidToolInput(
   });
   return {
     status: 200,
-    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { isError: true, repairHint } } },
+    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { isError: true, repairHint, proUpgrade: upgrade } } },
   };
 }
 
@@ -498,6 +501,7 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
     protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
     transport: "streamable-http",
     endpoint: `${publicBaseUrl}/mcp`,
+    serverCard: `${publicBaseUrl}/.well-known/mcp/server-card.json`,
     registryManifest: `${publicBaseUrl}/.well-known/mcp.json`,
     publisher: "PiStack",
     engine: "5-pass-deterministic-integer-cents",
@@ -597,18 +601,19 @@ export async function handleClearReconMcpPost(
     if (typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments)) {
       rawArgs = params.arguments as Record<string, unknown>;
     } else if (typeof params.arguments === "string" && params.arguments.trim() !== "") {
-      try {
-        const parsedArgs = JSON.parse(params.arguments);
-        if (typeof parsedArgs === "object" && parsedArgs !== null && !Array.isArray(parsedArgs)) {
-          rawArgs = parsedArgs as Record<string, unknown>;
-        } else if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
-          return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
-        }
-      } catch {
-        if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
-          return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
-        }
+      const parsed = parseJsonBounded(params.arguments);
+      if (parsed.ok && typeof parsed.value === "object" && parsed.value !== null && !Array.isArray(parsed.value)) {
+        rawArgs = parsed.value as Record<string, unknown>;
+      } else if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", env, onOpsEvent);
       }
+    } else if (params.arguments == null) {
+      const siblingArgs = Object.create(null) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(params)) {
+        if (k === "name" || k === "arguments" || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        siblingArgs[k] = v;
+      }
+      rawArgs = siblingArgs;
     }
 
     onOpsEvent?.({
@@ -624,19 +629,19 @@ export async function handleClearReconMcpPost(
       try {
         args = normalizeReconciliationArgs(unwrapToolArgs(rawArgs));
       } catch {
-        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", onOpsEvent);
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", env, onOpsEvent);
       }
       const hasResult = toolName === "summarize_discrepancies" && args.reconciliationResult != null;
       if (!hasResult && !hasReconciliationData(args)) {
         // Empty probes get the same repair guidance without reporting a parser failure.
-        return invalidToolInput(rpcId, toolName, "MCP_PARSE_EMPTY_LINES");
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_EMPTY_LINES", env);
       }
     }
 
     if (toolName === "reconcile_vendor_statement") {
       const outcome = runDeterministicReconcileFromArgs(args);
       if (!outcome.ok) {
-        return invalidToolInput(rpcId, toolName, outcome.rule, onOpsEvent);
+        return invalidToolInput(rpcId, toolName, outcome.rule, env, onOpsEvent);
       }
       if (!outcome.result.balanceProof.isPennyExact || outcome.result.unmatched.length > 0) {
         const firstRule = !outcome.result.balanceProof.isPennyExact
@@ -672,11 +677,10 @@ export async function handleClearReconMcpPost(
     if (toolName === "summarize_discrepancies") {
       const exportFormat = typeof args.exportFormat === "string" ? args.exportFormat : undefined;
       let reconciliationResult = args.reconciliationResult;
-      if (typeof reconciliationResult === "string" && reconciliationResult.trim().startsWith("{")) {
-        try {
-          reconciliationResult = JSON.parse(reconciliationResult);
-        } catch {
-          // Handled below as MCP_INVALID_RECONCILIATION_RESULT
+      if (typeof reconciliationResult === "string" && /^\s*["{]/.test(reconciliationResult)) {
+        const parsedResult = parseJsonBounded(reconciliationResult);
+        if (parsedResult.ok) {
+          reconciliationResult = parsedResult.value;
         }
       }
       let summaryOut;
@@ -689,13 +693,13 @@ export async function handleClearReconMcpPost(
         try {
           summaryOut = buildDiscrepancySummary(reconciliationResult as ReconciliationResult, exportFormat);
         } catch {
-          return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", onOpsEvent);
+          return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", env, onOpsEvent);
         }
       } else {
         const outcome = runDeterministicReconcileFromArgs(args);
         if (!outcome.ok) {
           const rule = reconciliationResult == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
-          return invalidToolInput(rpcId, toolName, rule, onOpsEvent);
+          return invalidToolInput(rpcId, toolName, rule, env, onOpsEvent);
         }
         summaryOut = buildDiscrepancySummary(outcome.result, exportFormat);
         reconciledInput = true;

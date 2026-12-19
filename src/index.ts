@@ -33,6 +33,7 @@ import {
   CLEARRECON_CANONICAL_ORIGIN,
   CLEARRECON_INDEXNOW_KEY,
   buildClearReconMcpManifest,
+  buildClearReconMcpServerCard,
   DIAGNOSTICS,
   renderLlmsTxt,
   renderRobotsTxt,
@@ -271,6 +272,9 @@ const router = {
       }
       if (method === "GET" && (pathname === "/.well-known/mcp.json" || pathname === "/mcp.json")) {
         return jsonResponse(buildClearReconMcpManifest(env));
+      }
+      if (method === "GET" && pathname === "/.well-known/mcp/server-card.json") {
+        return jsonResponse(buildClearReconMcpServerCard(env));
       }
       if (method === "GET" && pathname === "/llms.txt") {
         return new Response(renderLlmsTxt(env), {
