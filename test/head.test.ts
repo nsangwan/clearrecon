@@ -13,6 +13,7 @@ describe("HEAD requests", () => {
     ["/.well-known/mcp/server-card.json", 200],
     ["/pricing", 200],
     ["/api/health", 200],
+    ["/health", 200],
     ["/missing", 404],
   ] as const)("matches GET metadata for %s without a body", async (path, status) => {
     const get = await request(path, "GET");

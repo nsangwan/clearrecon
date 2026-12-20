@@ -341,7 +341,7 @@ const router = {
       // =====================================================================
       // HEALTH & WORKSPACE STATUS API
       // =====================================================================
-      if (method === "GET" && pathname === "/api/health") {
+      if (method === "GET" && (pathname === "/api/health" || pathname === "/health")) {
         return jsonResponse({
           ok: true,
           service: env.APP_NAME || "ClearRecon",
