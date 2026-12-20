@@ -273,7 +273,7 @@ describe("MCP tools/list examples, Polar upgrade URLs, and prototype-safe normal
       code: -32602,
       data: { repairHint: { rule: "MCP_PARSE_EMPTY_LINES" } },
     });
-    expect(mcpEmpty.events.some((e) => e.kind === "friction" && e.rule === "MCP_PARSE_EMPTY_LINES")).toBe(true);
+    expect(mcpEmpty.events).toEqual([]);
 
     const restEmpty = await worker.fetch(
       new Request("https://clearrecon.pistacks.com/api/v1/reconcile", {

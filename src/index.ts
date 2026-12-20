@@ -1,5 +1,5 @@
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
-import { POLAR_PRODUCT_ID, validatePolarLicense } from "./polar";
+import { POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, checkLicense, polarState } from "./polar";
 import { getPolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
@@ -178,6 +178,9 @@ const router = {
     const url = new URL(request.url);
     const { pathname } = url;
 
+    if (pathname === "/api/webhooks/polar" && method !== "POST" && method !== "OPTIONS") {
+      return jsonResponse({ ok: false, error: "Use POST." }, 405, { Allow: "POST" });
+    }
     // HEAD is dispatched as GET. Keep API and MCP writes on the original host.
     if (method === "GET" && url.hostname === "clearrecon.preps.in") {
       return Response.redirect(CLEARRECON_CANONICAL_ORIGIN + pathname + url.search, 301);
@@ -196,6 +199,12 @@ const router = {
       request.headers.get("X-Workspace-Id") || url.searchParams.get("workspaceId")
     );
 
+    const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
+    const verifyBearer = async () => {
+      if (!bearer || bearer.length > 512) return null;
+      return checkLicense(env, bearer).catch(() => undefined);
+    };
+
     console.log(
       JSON.stringify({
         message: "incoming_request",
@@ -209,6 +218,15 @@ const router = {
       // =====================================================================
       // HTML PAGES: /, SEO ERP Pages, /pricing, /sheets-addon, /privacy, /terms, /support, /dispute/:token
       // =====================================================================
+      if (/^\/(api\/)?checkout(?:\/(?:pro|monthly|pro-monthly|polar))?\/?$/.test(pathname)) {
+        if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
+        const location = getPublicConfig(env).checkout.pro;
+        if (!location) return jsonResponse({ error: "Checkout unavailable." }, 503);
+        if (request.method === "GET" && !/prefetch/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) {
+          report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pro", context: "pro" });
+        }
+        return new Response(null, { status: 307, headers: { Location: location, "Cache-Control": "no-store" } });
+      }
       const diagnostic = DIAGNOSTICS.find((entry) => entry.path === pathname);
       if (method === "GET" && (pathname === "/" || diagnostic)) {
         return htmlResponse(renderWorkbenchHtml(env, publicBaseUrl, diagnostic));
@@ -259,7 +277,17 @@ const router = {
           return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));
         }
         if (method === "POST") {
-          const mcpOut = await handleClearReconMcpPost(request, env, report);
+          const mcpOut = await handleClearReconMcpPost(request, env, report, async (input, isDemo) => {
+            const license = await verifyBearer();
+            if (request.headers.has("authorization") && !license) {
+              return { allowed: false, error: license === undefined ? "Polar unavailable." : "Invalid or expired Polar license." };
+            }
+            const { statementLines, ledgerLines, vendorName } = input;
+            const statementFingerprint = await computeStatementFingerprint(vendorName, statementLines.length ? statementLines : ledgerLines);
+            return env.RECON_WORKSPACE.getByName("ws:" + workspaceId).consumeStatement({
+              workspaceId, statementFingerprint, isDemo, licensed: Boolean(license),
+            });
+          });
           if (mcpOut.body === null) {
             return new Response(null, { status: mcpOut.status, headers: CORS_HEADERS });
           }
@@ -369,6 +397,14 @@ const router = {
         return jsonResponse({ ok: true, workspaceId, ...status });
       }
 
+      if (pathname === "/api/v1/entitlement") {
+        if (method !== "POST") return jsonResponse({ error: "Use POST." }, 405, { Allow: "POST" });
+        const license = await verifyBearer();
+        if (!license) return jsonResponse({ ok: false }, license === undefined ? 503 : 401);
+        return jsonResponse({ ok: true, plan: "PRO", expiresAt: new Date(license.expires).toISOString() }, 200,
+          { "Cache-Control": "no-store" });
+      }
+
       if (method === "POST" && pathname === "/api/v1/billing/activate-license") {
         let body: { licenseKey?: unknown };
         try {
@@ -377,8 +413,8 @@ const router = {
           return jsonResponse({ ok: false, error: "Invalid license request." }, 400);
         }
         const key = typeof body?.licenseKey === "string" ? body.licenseKey.trim() : "";
-        const valid = key ? await validatePolarLicense(key).catch(() => null) : false;
-        if (valid === null) {
+        const valid = key ? await checkLicense(env, key).catch(() => undefined) : null;
+        if (valid === undefined) {
           return jsonResponse({ ok: false, error: "Polar is unavailable. Try again shortly." }, 503);
         }
         if (!valid) {
@@ -393,12 +429,14 @@ const router = {
         }
 
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-        await wsStub.applyBillingWebhook({
+        const activated = await wsStub.applyBillingWebhook({
+          polar: valid,
           provider: "polar",
           eventId: `license:${crypto.randomUUID()}`,
           eventType: "license_key.granted",
           workspaceId,
         });
+        if (activated.entitlement.plan !== "PRO") return jsonResponse({ ok: false }, 402);
         return jsonResponse({ ok: true, workspaceId, plan: "pro" });
       }
 
@@ -642,7 +680,12 @@ const router = {
           typeof body.statementCsv === "string" &&
           body.statementCsv.trim() === (currency === "INR" ? DEMO_INR_STATEMENT_CSV : DEMO_STATEMENT_CSV);
 
-        const fingerprint = await computeStatementFingerprint(vendorName, statementLines);
+        const license = await verifyBearer();
+        if (request.headers.has("authorization") && !license) {
+          return jsonResponse({ ok: false, error: license === undefined ? "Polar unavailable." : "Invalid Polar license." },
+            license === undefined ? 503 : 401);
+        }
+        const fingerprint = await computeStatementFingerprint(vendorName, statementLines.length ? statementLines : ledgerLines);
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const rpcRes = await wsStub.runReconciliation({
           workspaceId,
@@ -657,6 +700,7 @@ const router = {
           statementLines,
           ledgerLines,
           statementFingerprint: fingerprint,
+          licensed: Boolean(license),
           isDemo: isBuiltInDemo,
           warnings,
         });
@@ -928,6 +972,11 @@ const router = {
           provider === "polar" ? "POLAR_WEBHOOK_SECRET" : "DODO_WEBHOOK_SECRET";
         const secret = getOptionalSecret(env, secretName);
 
+        const rawBody = await readBoundedText(request, provider === "polar" ? 256 * 1024 : 256_000);
+        if (provider === "polar" && !["webhook-signature", "svix-signature", "x-polar-signature", "x-webhook-signature"]
+          .some(name => request.headers.get(name))) {
+          return jsonResponse({ ok: false, error: "Missing webhook signature." }, 401);
+        }
         if (!secret) {
           return jsonResponse(
             {
@@ -938,7 +987,6 @@ const router = {
           );
         }
 
-        const rawBody = await readBoundedText(request, 256_000);
         const verification = await verifyWebhookHmac({
           provider,
           headers: request.headers,
@@ -963,51 +1011,46 @@ const router = {
           );
         }
 
-        const payload = JSON.parse(rawBody || "{}") as Record<string, unknown>;
-        const dataObj =
-          typeof payload.data === "object" && payload.data !== null
-            ? (payload.data as Record<string, unknown>)
-            : {};
+        let payload: Record<string, unknown>;
+        try {
+          payload = JSON.parse(rawBody);
+          if (!payload || typeof payload !== "object") throw new Error();
+        } catch {
+          return jsonResponse({ error: "Invalid webhook body." }, 400);
+        }
+        const data = (payload.data ?? {}) as Record<string, unknown>;
+        const eventType = String(payload.type ?? payload.event_type ?? "");
+        const customerId = typeof data.customer_id === "string" ? data.customer_id : undefined;
+        const target = extractWorkspaceIdFromWebhookPayload(payload, provider);
+        const event = { provider, eventType, eventId: verification.eventId, customerId } as const;
+        let applied;
         if (provider === "polar") {
-          const product = dataObj.product as { id?: unknown } | null;
-          const productId = dataObj.product_id ?? product?.id ?? payload.product_id;
-          if (productId != null && productId !== POLAR_PRODUCT_ID) {
-            return jsonResponse({ ok: true, ignored: "other_product" });
+          const productId = data.product_id ?? (data.product as { id?: unknown })?.id ?? payload.product_id;
+          const benefit = data.benefit_id ?? (data.benefit as { id?: unknown })?.id;
+          const scoped = eventType === "benefit_grant.revoked" || eventType === "license_key.revoked"
+            ? benefit === POLAR_BENEFIT_ID : productId === POLAR_PRODUCT_ID;
+          if (!scoped) return jsonResponse({ ok: true, ignored: "other_product" });
+          const polar = polarState(eventType, data, payload.timestamp);
+          if (!polar) return jsonResponse({ ok: true, ignored: "unhandled_event" });
+          if (customerId) {
+            applied = await env.RECON_WORKSPACE.getByName("polar:" + customerId).applyBillingWebhook({
+              ...event, polar, workspaceId: customerId,
+            });
           }
-        }
-        const targetWorkspaceId = extractWorkspaceIdFromWebhookPayload(payload, provider);
-        if (!targetWorkspaceId) {
-          if (provider === "polar") {
-            return jsonResponse({ ok: true, mode: "license_key_activation" });
+          if (target && (!applied?.duplicate || !polar.active || applied.entitlement.plan === "PRO")) {
+            applied = await env.RECON_WORKSPACE.getByName("ws:" + target).applyBillingWebhook({
+              ...event, polar, workspaceId: target,
+            });
           }
-          return jsonResponse(
-            {
-              ok: false,
-              error: "Webhook payload missing metadata.workspace_id.",
-            },
-            400
-          );
+          if (!applied) return jsonResponse({ ok: true, mode: "license_key_activation" });
+        } else {
+          if (!target) return jsonResponse({ ok: false, error: "Missing workspace_id." }, 400);
+          applied = await env.RECON_WORKSPACE.getByName("ws:" + target).applyBillingWebhook({
+            ...event, workspaceId: target,
+          });
         }
 
-        const eventType =
-          typeof payload.type === "string"
-            ? payload.type
-            : typeof payload.event_type === "string"
-              ? payload.event_type
-              : "subscription.active";
-        const customerId =
-          typeof dataObj.customer_id === "string" ? dataObj.customer_id : undefined;
-
-        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${targetWorkspaceId}`);
-        const applied = await wsStub.applyBillingWebhook({
-          eventId: verification.eventId,
-          provider,
-          eventType,
-          workspaceId: targetWorkspaceId,
-          customerId,
-        });
-
-        if (!applied.duplicate && applied.entitlement.plan === "PRO") {
+        if (!applied.duplicate && applied.entitlement.plan === "PRO" && (provider !== "polar" || eventType === "order.paid")) {
           emitOps(ctx, request, {
             app: OPS_APP,
             kind: "funnel",

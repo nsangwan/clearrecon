@@ -35,6 +35,7 @@ export interface ReconcileRpcRequest {
   ledgerLines: ApLedgerLine[];
   statementFingerprint: string;
   isDemo?: boolean;
+  licensed?: boolean;
   warnings?: string[];
 }
 
@@ -83,10 +84,31 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     });
   }
 
+  async getPolarState() {
+    return this.store.getPolarState();
+  }
+
+  // Checkout links do not necessarily carry workspace metadata. Follow the
+  // customer identity established by Polar, never a client-provided customer ID.
+  private async refreshPolar(workspaceId: string) {
+    const current = this.store.getPolarState();
+    if (!current?.customerId) return;
+    const latest = await this.env.RECON_WORKSPACE.getByName("polar:" + current.customerId).getPolarState();
+    if (latest && (latest.occurred > current.occurred ||
+        (latest.occurred === current.occurred && !latest.active && current.active)) &&
+        this.store.getPolarState()?.customerId === current.customerId) {
+      this.store.applyBillingWebhook({
+        provider: "polar", eventId: "sync:" + latest.occurred + ":" + latest.active,
+        eventType: "customer.sync", workspaceId, polar: latest,
+      });
+    }
+  }
+
   async getStatus(workspaceId: string): Promise<{
     entitlement: WorkspaceEntitlement;
     vendorRules: VendorRule[];
   }> {
+    await this.refreshPolar(workspaceId);
     return {
       entitlement: this.store.getEntitlement(workspaceId),
       vendorRules: this.store.listVendorRules(),
@@ -97,6 +119,7 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     allowed: boolean;
     entitlement: WorkspaceEntitlement;
   }> {
+    await this.refreshPolar(workspaceId);
     const allowed = this.store.canConsumeAiTokens(workspaceId, estimatedTokens);
     return {
       allowed,
@@ -108,13 +131,18 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     return this.store.recordAiTokensUsed(workspaceId, tokensUsed);
   }
 
-  async runReconciliation(req: ReconcileRpcRequest): Promise<ReconcileRpcResponse> {
-    const usage = this.store.checkAndRecordStatementUsage({
+  async consumeStatement(req: Pick<ReconcileRpcRequest, "workspaceId" | "statementFingerprint" | "isDemo" | "licensed">) {
+    await this.refreshPolar(req.workspaceId);
+    return this.store.checkAndRecordStatementUsage({
+      licensed: req.licensed,
       workspaceId: req.workspaceId,
       statementFingerprint: req.statementFingerprint,
       isDemo: Boolean(req.isDemo),
     });
+  }
 
+  async runReconciliation(req: ReconcileRpcRequest): Promise<ReconcileRpcResponse> {
+    const usage = await this.consumeStatement(req);
     if (!usage.allowed) {
       return {
         ok: false,
@@ -184,6 +212,7 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     vendorRules: VendorRule[];
     entitlement: WorkspaceEntitlement;
   }> {
+    await this.refreshPolar(workspaceId);
     const rule = this.store.upsertVendorRule(patch);
     let updatedResult: ReconciliationResult | undefined;
 
@@ -223,6 +252,7 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     vendorRules: VendorRule[];
     entitlement: WorkspaceEntitlement;
   }> {
+    await this.refreshPolar(workspaceId);
     this.store.deleteVendorRule(ruleId);
     return {
       vendorRules: this.store.listVendorRules(),
@@ -231,6 +261,7 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
   }
 
   async chatAndSteer(req: ChatSteerRpcRequest): Promise<ChatSteerRpcResponse> {
+    await this.refreshPolar(req.workspaceId);
     const session = this.store.getSession(req.sessionId);
     if (!session) {
       return {
@@ -345,13 +376,7 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     return this.store.addSupplierResponse(shareToken, input);
   }
 
-  async applyBillingWebhook(options: {
-    eventId: string;
-    provider: "polar" | "dodo";
-    eventType: string;
-    workspaceId: string;
-    customerId?: string;
-  }): Promise<{ duplicate: boolean; entitlement: WorkspaceEntitlement }> {
+  async applyBillingWebhook(options: Parameters<WorkspaceStore["applyBillingWebhook"]>[0]) {
     return this.store.applyBillingWebhook(options);
   }
 }

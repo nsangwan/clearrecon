@@ -208,40 +208,29 @@ async function reportSentryEvent(
   }).catch(() => {});
 }
 
+export function synthetic(request: Request): boolean {
+  const url = new URL(request.url);
+  return request.headers.has("x-vitest") || request.headers.has("x-ops-capture") ||
+    ["x-pistack-internal", "x-synthetic", "x-pistack-synthetic", "x-pistack-probe"].some(
+      name => /^(1|true)$/i.test(request.headers.get(name) ?? "")
+    ) || url.searchParams.get("internal") === "1" ||
+    /\b(smoke|synthetic|probe|uptimerobot|healthcheck)\b/i.test(request.headers.get("user-agent") ?? "");
+}
+
 export function shouldSkipOpsFetch(request?: Request): boolean {
-  if (request?.headers.get("x-ops-telemetry-test") === "1") {
-    return false;
-  }
-  if (request?.headers.get("x-vitest")) {
-    return true;
-  }
+  if (request && synthetic(request)) return true;
   const metaEnv = (import.meta as unknown as { env?: { VITEST?: unknown; MODE?: string } }).env;
-  if (metaEnv?.VITEST || metaEnv?.MODE === "test") {
-    return true;
-  }
   const g = globalThis as Record<string, unknown>;
-  if (g.__vitest_worker__ || g.__vitest_environment__) {
-    return true;
-  }
-  if (typeof process !== "undefined" && (process.env?.VITEST || process.env?.NODE_ENV === "test")) {
-    return true;
+  if (metaEnv?.VITEST || metaEnv?.MODE === "test" || g.__vitest_worker__ || g.__vitest_environment__ ||
+      (typeof process !== "undefined" && (process.env?.VITEST || process.env?.NODE_ENV === "test"))) {
+    return request?.headers.get("x-ops-telemetry-test") !== "1";
   }
   if (request) {
     try {
       const host = new URL(request.url).hostname.toLowerCase();
-      if (
-        host === "localhost" ||
-        host === "127.0.0.1" ||
-        host === "example.com" ||
-        host.endsWith(".example") ||
-        host.endsWith(".example.com") ||
-        host.endsWith(".test") ||
-        host.endsWith(".local")
-      ) {
-        return true;
-      }
+      return !["clearrecon.pistacks.com", "clearrecon.nitin-sngwn.workers.dev", "clearrecon.preps.in"].includes(host);
     } catch {
-      // Ignore malformed URLs
+      return true;
     }
   }
   return false;

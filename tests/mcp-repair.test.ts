@@ -28,18 +28,18 @@ describe("MCP input repair", () => {
   });
 
   it.each([
-    [reconcile, {}, "MCP_PARSE_EMPTY_LINES", false],
-    [reconcile, { statementLine: [], ledgerCsv: " " }, "MCP_PARSE_EMPTY_LINES", false],
+    [reconcile, {}, "MCP_PARSE_EMPTY_LINES"],
+    [reconcile, { statementLine: [], ledgerCsv: " " }, "MCP_PARSE_EMPTY_LINES"],
     [reconcile, { statementLines: [null] }, "MCP_PARSE_INVALID_LINES"],
     [reconcile, { ledgerLines: [{ amount: {} }] }, "MCP_PARSE_INVALID_LINES"],
-    [summarize, {}, "MCP_PARSE_EMPTY_LINES", false],
+    [summarize, {}, "MCP_PARSE_EMPTY_LINES"],
     [summarize, { reconciliationResult: { balanceProof: {} } }, "MCP_INVALID_RECONCILIATION_RESULT"],
-    [reconcile, { ledgerCsv: "bad,csv" }, "MCP_PARSE_EMPTY_LINES", true],
-  ] as const)("repairs %s with %j", async (name, args, rule, reportsFriction = true) => {
+    [reconcile, { ledgerCsv: "bad,csv" }, "MCP_PARSE_EMPTY_LINES"],
+  ] as const)("repairs %s with %j", async (name, args, rule) => {
     const { body, stages, events } = await call(name, args);
-    expect(stages).toEqual(["mcp_call"]);
+    expect(stages).toEqual([]);
     const friction = events.filter(event => event.kind === "friction");
-    expect(friction).toEqual(reportsFriction ? [expect.objectContaining({ rule })] : []);
+    expect(friction).toEqual([]);
     expect(body).toMatchObject({ id: 7, error: { code: -32602 } });
     const hint = body.error.data.repairHint;
     expect(hint).toMatchObject({
@@ -50,7 +50,7 @@ describe("MCP input repair", () => {
     });
 
     const retry = await call(reconcile, hint.minimalExample);
-    expect(retry.stages).toEqual(["mcp_call", "sample_run"]);
+    expect(retry.stages).toEqual(["sample_run"]);
     const result = retry.body.result.structuredContent;
     expect(result.balanceProof.isPennyExact).toBe(true);
     expect(result.matches).toHaveLength(1);
@@ -66,8 +66,8 @@ describe("MCP input repair", () => {
     const invoice = { reference: "AP-47", amountCents: 5720 };
     const rows = { statementLines: [invoice], ledgerLines: [invoice] };
     const demo = { statementCsv: DEMO_STATEMENT_CSV, ledgerCsv: DEMO_XERO_LEDGER_CSV };
-    expect((await call(name, demo)).stages).toEqual(["mcp_call", "sample_run"]);
-    expect((await call(name, { ...rows, isSample: true })).stages).toEqual(["mcp_call", "sample_run"]);
+    expect((await call(name, demo)).stages).toEqual(["sample_run"]);
+    expect((await call(name, { ...rows, isSample: true })).stages).toEqual(["sample_run"]);
     expect((await call(name, rows)).stages).toEqual(["mcp_call", "real_run", "own_data_success"]);
   });
 });

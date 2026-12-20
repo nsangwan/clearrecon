@@ -31,6 +31,7 @@ function createTestEnv(polarCheckoutUrl = "https://buy.polar.sh/polar_cl_clearre
     RECON_WORKSPACE: {
       getByName() {
         return {
+          consumeStatement: store.checkAndRecordStatementUsage.bind(store),
           async getStatus(workspaceId: string) {
             return {
               entitlement: store.getEntitlement(workspaceId),

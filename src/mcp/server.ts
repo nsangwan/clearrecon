@@ -1,6 +1,6 @@
 import { MAX_BODY_BYTES, readBoundedBody } from "../requestBody";
 import registry from "../../server.json";
-import { proUpgrade } from "../pro";
+import { mcpUpgrade, proUpgrade } from "../pro";
 import { extractStatementDeterministic, parseLedgerInput } from "../ai/extractor";
 import { formatCents } from "../engine/money";
 import {
@@ -10,7 +10,7 @@ import {
 import { parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
 import { isSampleInput } from "../engine/demo";
-import { emitRun, OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
+import { synthetic, emitRun, OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
 import type {
   ApLedgerLine,
   CsvExportTarget,
@@ -315,15 +315,14 @@ function runDeterministicReconcileFromArgs(args: Record<string, unknown>) {
     vendorRule,
   });
 
-  return { ok: true, result } as const;
+  return { ok: true, result, vendorName, statementLines, ledgerLines } as const;
 }
 
 function invalidToolInput(
   id: unknown,
   tool: "reconcile_vendor_statement" | "summarize_discrepancies",
   rule: "MCP_PARSE_EMPTY_LINES" | "MCP_PARSE_INVALID_LINES" | "MCP_INVALID_RECONCILIATION_RESULT",
-  env: Env,
-  onOpsEvent?: (event: OpsEventPayload) => void
+  env: Env
 ) {
   const summary = tool === "summarize_discrepancies";
   const acceptedFields = [
@@ -354,14 +353,6 @@ function invalidToolInput(
     `Upgrade to ${upgrade.plan}: ${upgrade.checkoutUrl}. Wise B2B invoice: ${upgrade.wiseB2bInvoiceUrl}.`,
     `Example arguments\n${JSON.stringify(repairHint.minimalExample)}`,
   ].join(" ");
-  onOpsEvent?.({
-    app: OPS_APP,
-    kind: "friction",
-    route: "/mcp",
-    category: "verifier_fail",
-    rule,
-    message: sanitizeOpsMessage(repairHint.recommendedAction),
-  });
   return {
     status: 200,
     body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { isError: true, repairHint, proUpgrade: upgrade } } },
@@ -517,7 +508,10 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
 export async function handleClearReconMcpPost(
   request: Request,
   env: Env,
-  onOpsEvent?: (event: OpsEventPayload) => void
+  onOpsEvent?: (event: OpsEventPayload) => void,
+  authorize?: (input: Extract<ReturnType<typeof runDeterministicReconcileFromArgs>, { ok: true }>, demo: boolean) => Promise<{
+    allowed: boolean; entitlement?: unknown; error?: string;
+  }>
 ): Promise<{
   status: number;
   body: unknown | null;
@@ -565,6 +559,7 @@ export async function handleClearReconMcpPost(
     };
   }
 
+  const _meta = { upgrade: mcpUpgrade(env) };
   if (method === "initialize") {
     return {
       status: 200,
@@ -572,6 +567,7 @@ export async function handleClearReconMcpPost(
         jsonrpc: "2.0",
         id: rpcId,
         result: {
+          _meta,
           protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
           capabilities: {
             tools: { listChanged: false },
@@ -605,6 +601,7 @@ export async function handleClearReconMcpPost(
         jsonrpc: "2.0",
         id: rpcId,
         result: {
+          _meta,
           tools: CLEARRECON_MCP_TOOLS,
         },
       },
@@ -617,6 +614,7 @@ export async function handleClearReconMcpPost(
         ? (payload.params as Record<string, unknown>)
         : {};
     const toolName = typeof params.name === "string" ? params.name : "";
+    if (!toolName) return invalidToolInput(rpcId, "reconcile_vendor_statement", "MCP_PARSE_INVALID_LINES", env);
     let rawArgs: Record<string, unknown> = {};
     if (typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments)) {
       rawArgs = params.arguments as Record<string, unknown>;
@@ -625,7 +623,7 @@ export async function handleClearReconMcpPost(
       if (parsed.ok && typeof parsed.value === "object" && parsed.value !== null && !Array.isArray(parsed.value)) {
         rawArgs = parsed.value as Record<string, unknown>;
       } else if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
-        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", env, onOpsEvent);
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", env);
       }
     } else if (params.arguments == null) {
       const siblingArgs = Object.create(null) as Record<string, unknown>;
@@ -636,108 +634,89 @@ export async function handleClearReconMcpPost(
       rawArgs = siblingArgs;
     }
 
-    onOpsEvent?.({
-      app: OPS_APP,
-      kind: "funnel",
-      stage: "mcp_call",
-      route: "/mcp",
-      context: CLEARRECON_MCP_TOOLS.some(tool => tool.name === toolName) ? toolName : "unknown",
-    });
-
     let args = rawArgs;
     if (toolName === "reconcile_vendor_statement" || toolName === "summarize_discrepancies") {
       try {
         args = normalizeReconciliationArgs(unwrapToolArgs(rawArgs));
       } catch {
-        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", env, onOpsEvent);
+        return invalidToolInput(rpcId, toolName, "MCP_PARSE_INVALID_LINES", env);
       }
       const hasResult = toolName === "summarize_discrepancies" && args.reconciliationResult != null;
       if (!hasResult && !hasReconciliationData(args)) {
         // Empty probes get the same repair guidance without reporting a parser failure.
         return invalidToolInput(rpcId, toolName, "MCP_PARSE_EMPTY_LINES", env);
       }
-    }
 
-    if (toolName === "reconcile_vendor_statement") {
-      const outcome = runDeterministicReconcileFromArgs(args);
-      if (!outcome.ok) {
-        return invalidToolInput(rpcId, toolName, outcome.rule, env, onOpsEvent);
+      const summary = toolName === "summarize_discrepancies";
+      const format = typeof args.exportFormat === "string" ? args.exportFormat : undefined;
+      let supplied = summary ? args.reconciliationResult : undefined;
+      if (typeof supplied === "string") {
+        const parsed = parseJsonBounded(supplied);
+        if (parsed.ok) supplied = parsed.value;
       }
-      if (!outcome.result.balanceProof.isPennyExact || outcome.result.unmatched.length > 0) {
-        const firstRule = !outcome.result.balanceProof.isPennyExact
-          ? "BALANCE_PROOF_DRIFT"
-          : outcome.result.unmatched[0]?.kind || "UNMATCHED_DISCREPANCY";
-        onOpsEvent?.({
-          app: OPS_APP,
-          kind: "friction",
-          route: "/mcp",
-          category: "verifier_fail",
-          rule: firstRule,
-          message: sanitizeOpsMessage(
-            `${outcome.result.unmatched.length} unmatched item(s), isPennyExact=${outcome.result.balanceProof.isPennyExact}`
-          ),
-        });
-      }
-      const output = { ...outcome.result, proUpgrade: proUpgrade(env) };
-      if (onOpsEvent) emitRun(onOpsEvent, request, "/mcp", isSampleInput(args), true);
-      return {
-        status: 200,
-        body: {
-          jsonrpc: "2.0",
-          id: rpcId,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
-            structuredContent: output,
-            isError: false,
-          },
-        },
-      };
-    }
-
-    if (toolName === "summarize_discrepancies") {
-      const exportFormat = typeof args.exportFormat === "string" ? args.exportFormat : undefined;
-      let reconciliationResult = args.reconciliationResult;
-      if (typeof reconciliationResult === "string" && /^\s*["{]/.test(reconciliationResult)) {
-        const parsedResult = parseJsonBounded(reconciliationResult);
-        if (parsedResult.ok) {
-          reconciliationResult = parsedResult.value;
-        }
-      }
-      let summaryOut;
-      let reconciledInput = false;
-      if (
-        typeof reconciliationResult === "object" &&
-        reconciliationResult !== null &&
-        "balanceProof" in reconciliationResult
-      ) {
+      let output;
+      let entitlement;
+      let sample = isSampleInput(args) || args.isDemo === true || request.headers.get("X-PiStack-Sample") === "1";
+      const probe = typeof rpcId === "string" && /(?:^|[-_:])(synthetic|smoke|probe|healthcheck)(?:$|[-_:])/i.test(rpcId);
+      const emit = synthetic(request) || probe ? undefined : onOpsEvent;
+      let live = sample ? undefined : emit;
+      const fromResult = supplied && typeof supplied === "object" && "balanceProof" in supplied;
+      if (fromResult) {
         try {
-          summaryOut = buildDiscrepancySummary(reconciliationResult as ReconciliationResult, exportFormat);
+          const result = supplied as ReconciliationResult;
+          const proof = result.balanceProof;
+          if (![proof.statementClosingCents, proof.ledgerClosingCents, proof.targetGapCents,
+            proof.unexplainedDiffCents, proof.explainedGapCents, proof.reconstructedStatementClosingCents,
+            proof.missingInvoicesCents, proof.duplicateChargesCents, proof.unappliedCreditsCents,
+            proof.paymentsInTransitCents, proof.amountVariancesCents].every(Number.isSafeInteger) ||
+            proof.targetGapCents - proof.explainedGapCents !== proof.unexplainedDiffCents ||
+            proof.isPennyExact !== (proof.unexplainedDiffCents === 0 &&
+              proof.reconstructedStatementClosingCents === proof.statementClosingCents) ||
+            proof.statementClosingCents - proof.ledgerClosingCents !== proof.targetGapCents ||
+            typeof proof.isPennyExact !== "boolean") throw new Error("Invalid balance proof");
+          output = buildDiscrepancySummary(result, format);
         } catch {
-          return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", env, onOpsEvent);
+          return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", env);
         }
       } else {
         const outcome = runDeterministicReconcileFromArgs(args);
         if (!outcome.ok) {
-          const rule = reconciliationResult == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT";
-          return invalidToolInput(rpcId, toolName, rule, env, onOpsEvent);
+          return invalidToolInput(rpcId, toolName, supplied == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT", env);
         }
-        summaryOut = buildDiscrepancySummary(outcome.result, exportFormat);
-        reconciledInput = true;
+        // Only known demo content is free. Caller-provided sample flags affect analytics only.
+        const demo = (isSampleInput({ ...args, isSample: false }) && !args.ledgerRawText && !args.statementRawText) ||
+          (outcome.statementLines.length === 1 && outcome.ledgerLines.length === 1 &&
+            [outcome.statementLines[0], outcome.ledgerLines[0]].every(
+              line => line.reference === exampleInvoice.reference && line.payableDeltaCents === 125000));
+        if (demo) { sample = true; live = undefined; }
+        const usage = await authorize?.(outcome, demo);
+        if (usage && !usage.allowed) {
+          return { status: 200, body: { jsonrpc: "2.0", id: rpcId, error: {
+            code: -32002, message: usage.error ?? "Free statement used. Reuse it or upgrade to ClearRecon Pro.",
+            data: { upgrade: _meta.upgrade, entitlement: usage.entitlement },
+          } } };
+        }
+        entitlement = usage?.entitlement;
+        const result = outcome.result;
+        output = summary ? buildDiscrepancySummary(result, format) : result;
+        if (!summary && (!result.balanceProof.isPennyExact || result.unmatched.length)) {
+          live?.({
+            app: OPS_APP, kind: "friction", route: "/mcp", category: "verifier_fail",
+            rule: !result.balanceProof.isPennyExact ? "BALANCE_PROOF_DRIFT" : result.unmatched[0].kind,
+            message: sanitizeOpsMessage(`${result.unmatched.length} unmatched item(s), isPennyExact=${result.balanceProof.isPennyExact}`),
+          });
+        }
       }
-
-      const output = { ...summaryOut, proUpgrade: proUpgrade(env) };
-      if (onOpsEvent && reconciledInput) emitRun(onOpsEvent, request, "/mcp", isSampleInput(args), true);
+      live?.({ app: OPS_APP, kind: "funnel", stage: "mcp_call", route: "/mcp", context: toolName });
+      if (emit && !fromResult) emitRun(emit, request, "/mcp", sample, true);
+      const structuredContent = { ...output, proUpgrade: proUpgrade(env) };
       return {
         status: 200,
-        body: {
-          jsonrpc: "2.0",
-          id: rpcId,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
-            structuredContent: output,
-            isError: false,
-          },
-        },
+        body: { jsonrpc: "2.0", id: rpcId, result: {
+          _meta: { ..._meta, entitlement },
+          content: [{ type: "text", text: JSON.stringify(structuredContent, null, 2) }],
+          structuredContent, isError: false,
+        } },
       };
     }
 

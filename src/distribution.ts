@@ -88,12 +88,14 @@ export function buildClearReconMcpManifest(env: Env) {
     authentication: {
       type: "workspace-header",
       optionalForFreeTier: true,
+      bearer: "Authorization: Bearer <Polar license key>",
+      entitlement: origin + "/api/v1/entitlement",
       header: "X-Workspace-Id: <your-workspace-id>",
       freeTier: {
         priceUsd: 0,
         signupRequired: false,
         notes:
-          "Includes unlimited built-in ERP demos plus free deterministic MCP tool invocations and 1 free persisted custom workspace reconciliation without signup.",
+          "Unlimited built-in ERP demos and 1 free distinct custom statement per workspace across MCP and REST. Reuse X-Workspace-Id for reruns.",
       },
       proTier: {
         name: "ClearRecon Pro",
@@ -154,7 +156,7 @@ export function buildClearReconMcpServerCard(env: Env) {
     },
     pricing: {
       freeTier:
-        "Unlimited built-in ERP demos + free deterministic MCP tool invocations + 1 free persisted custom workspace reconciliation",
+        "Unlimited built-in ERP demos + 1 free distinct custom statement per workspace across MCP and REST",
       proPlan: "ClearRecon Pro ($49/mo)",
       checkoutUrl: polarCheckoutUrl,
       pricingUrl: `${origin}/pricing`,

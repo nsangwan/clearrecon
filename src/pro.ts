@@ -75,3 +75,14 @@ export function proUpgrade(
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
 }
+
+export function mcpUpgrade(env: Env) {
+  return {
+    ...proUpgrade(env),
+    monthlyUsd: getPublicConfig(env).billing.monthlyUsd,
+    freeLimit: 1,
+    freeLimitUnit: "distinct supplier statement per workspace",
+    upgradeUrl: CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro",
+    access: "Send X-Workspace-Id for repeat runs or Authorization: Bearer <Polar license key> for Pro.",
+  };
+}

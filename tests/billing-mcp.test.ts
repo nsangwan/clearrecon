@@ -1,0 +1,173 @@
+import { afterEach, expect, it, vi } from "vitest";
+import worker, { ReconWorkspaceDO } from "../src/index";
+import { POLAR_BENEFIT_ID, POLAR_PRODUCT_ID } from "../src/polar";
+import { computeHmacSha256 } from "../src/webhooks/verify";
+import { createNodeSqliteStorage } from "./helpers/sqliteMock";
+
+const origin = "https://clearrecon.pistacks.com";
+const checkout = "https://buy.polar.sh/polar_cl_test";
+const hook = "/api/webhooks/polar";
+const secret = "test-only";
+const auth = { Authorization: "Bearer test-license" };
+const reconcile = "reconcile_vendor_statement";
+const summary = "summarize_discrepancies";
+const rows = (reference: string) => ({ statementLines: [{ reference, amount: "42.17" }] });
+
+function fixture() {
+  const objects = new Map<string, ReconWorkspaceDO>();
+  const env = {
+    POLAR_CHECKOUT_URL: checkout, POLAR_WEBHOOK_SECRET: secret,
+    RECON_WORKSPACE: { getByName(name: string) {
+      if (!objects.has(name)) objects.set(name, new ReconWorkspaceDO({
+        storage: { sql: createNodeSqliteStorage() },
+        blockConcurrencyWhile: (run: () => Promise<void>) => run(),
+      } as unknown as DurableObjectState, env));
+      return objects.get(name)!;
+    } },
+  } as unknown as Env;
+  function send(path: string, body?: unknown, headers = {}, method = "POST") {
+    return worker.fetch(new Request(origin + path, {
+      method, headers: { "X-Workspace-Id": "ws_test", "Content-Type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }), env, { waitUntil() {} } as unknown as ExecutionContext);
+  }
+  async function rpc(args: unknown, headers = {}, name = reconcile, method = "tools/call") {
+    const response = await send("/mcp", { jsonrpc: "2.0", id: 1, method, params: { name, arguments: args } }, headers);
+    return await response.json() as any;
+  }
+  async function event(type: string, data: object, offset = 0, id: string = crypto.randomUUID()) {
+    const body = JSON.stringify({ type, timestamp: new Date(Date.now() + offset).toISOString(),
+      data: { product_id: POLAR_PRODUCT_ID, customer_id: "c1", ...data } });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = await computeHmacSha256(new TextEncoder().encode(secret), id + "." + timestamp + "." + body);
+    return (await send(hook, body, { "webhook-id": id, "webhook-timestamp": timestamp,
+      "webhook-signature": "v1," + btoa(String.fromCharCode(...signature)) })).json();
+  }
+  return { objects, send, rpc, event };
+}
+
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it("shares the free statement across REST, reconciliation and inline summaries, then honors revocation", async () => {
+  const { rpc, send, event } = fixture();
+  expect((await rpc(rows("A"))).result._meta.entitlement.freeReconsUsed).toBe(1);
+  expect((await send("/api/v1/reconcile", rows("A"))).status).toBe(200);
+  expect((await send("/api/v1/reconcile", rows("B"))).status).toBe(402);
+  expect((await rpc({ ...rows("B"), isSample: true }, { "X-PiStack-Internal": "1" }, summary)).error.code).toBe(-32002);
+  const workspace = { metadata: { workspace_id: "ws_test" } };
+  await event("order.created", workspace);
+  await event("order.paid", { ...workspace, product_id: null });
+  expect((await rpc(rows("B"))).error.code).toBe(-32002);
+  await event("order.paid", workspace, 0, "paid");
+  expect(await event("order.paid", workspace, 0, "paid")).toMatchObject({ duplicate: true });
+  expect((await rpc(rows("B"), {}, summary)).result._meta.entitlement.plan).toBe("PRO");
+  await event("subscription.revoked", {}, 1000);
+  await event("subscription.active", workspace, -1000);
+  expect((await rpc(rows("B"))).error.code).toBe(-32002);
+  expect((await send("/api/v1/reconcile", rows("B"))).status).toBe(402);
+});
+
+it("expires at the paid period end, including scheduled cancellation", async () => {
+  vi.useFakeTimers();
+  const { rpc, event } = fixture();
+  await event("subscription.canceled", { status: "active", metadata: { workspace_id: "ws_test" },
+    current_period_end: new Date(Date.now() + 5000).toISOString() });
+  expect((await rpc(rows("A"))).result._meta.entitlement.plan).toBe("PRO");
+  vi.advanceTimersByTime(5001);
+  expect((await rpc(rows("B"))).result._meta.entitlement.plan).toBe("FREE");
+});
+
+it("links verified license customers to metadata-free refunds and rejects stale keys across transports", async () => {
+  const { rpc, send, event } = fixture();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+    benefit_id: POLAR_BENEFIT_ID, status: "granted", customer_id: "c1",
+  }));
+  await event("order.paid", {});
+  await rpc(rows("A"));
+  expect((await send("/api/v1/entitlement", {}, auth)).status).toBe(200);
+  expect((await rpc(rows("B"), auth)).result._meta.entitlement.plan).toBe("PRO");
+  expect((await send("/api/v1/reconcile", rows("B"), auth)).status).toBe(200);
+  expect((await rpc(rows("B"))).error.code).toBe(-32002);
+  expect((await send("/api/v1/billing/activate-license", { licenseKey: "test" })).status).toBe(200);
+  await event("order.refunded", { total_amount: 4900, refunded_amount: 100 }, 500);
+  expect((await rpc(rows("B"))).result._meta.entitlement.plan).toBe("PRO");
+  await event("order.refunded", { total_amount: 4900, refunded_amount: 4900 }, 1000);
+  expect((await rpc(rows("B"))).error.code).toBe(-32002);
+  expect((await send("/api/v1/entitlement", {}, auth)).status).toBe(401);
+  expect((await send("/api/v1/reconcile", rows("B"), auth)).status).toBe(401);
+});
+
+it("keeps discovery and malformed inputs out of storage and telemetry and returns upgrade links", async () => {
+  const { rpc, objects } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const headers = { "x-ops-telemetry-test": "1", ...auth };
+  const upgrade = { monthlyUsd: 49, freeLimit: 1, checkoutUrl: checkout, wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
+  for (const method of ["initialize", "tools/list"]) {
+    expect((await rpc({}, headers, reconcile, method)).result._meta.upgrade).toMatchObject(upgrade);
+  }
+  for (const args of [{}, { statementCsv: "Date,Reference,Amount" }, { ledgerLines: [{ amount: 0 }] }, "{"]) {
+    expect((await rpc(args, headers)).error).toMatchObject({ code: -32602, data: { repairHint: { checkoutUrl: checkout } } });
+  }
+  expect(objects.size).toBe(0);
+  for (const marker of ["X-PiStack-Internal", "X-Synthetic", "X-PiStack-Probe"]) {
+    expect((await rpc(rows("A"), { "x-ops-telemetry-test": "1", [marker]: "1" })).result._meta.upgrade).toMatchObject(upgrade);
+  }
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it("counts only real checkout GETs and never redirects to caller-supplied destinations", async () => {
+  const { send } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const headers = { "x-ops-telemetry-test": "1" };
+  for (const path of ["/checkout/pro", "/api/checkout/pro"]) {
+    const response = await send(path + "?url=https://example.com", undefined, headers, "GET");
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(checkout);
+    await send(path, undefined, headers, "HEAD");
+    await send(path, undefined, { ...headers, "sec-purpose": "prefetch" }, "GET");
+  }
+  expect(spy).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(spy.mock.calls[0][1]?.body)).stage).toBe("upgrade_click");
+});
+
+it("bounds unsigned Polar bodies at 256 KiB and rejects GET and HEAD", async () => {
+  const { send } = fixture();
+  for (const method of ["GET", "HEAD"]) expect((await send(hook, undefined, {}, method)).status).toBe(405);
+  expect((await send(hook, "a".repeat(262144))).status).toBe(401);
+  expect((await send(hook, "a".repeat(262145))).status).toBe(413);
+});
+
+it("keeps a full refund in effect through routine subscription edits", async () => {
+  const { event, rpc } = fixture();
+  const metadata = { workspace_id: "ws_test" };
+  await event("order.paid", { metadata });
+  await event("order.refunded", {}, 1000);
+  await event("subscription.updated", { metadata, status: "active" }, 2000);
+  expect((await rpc(rows("A"))).result._meta.entitlement.plan).toBe("FREE");
+});
+
+it("never extends an activated license past its explicit expiry on customer sync", async () => {
+  vi.useFakeTimers();
+  const { send, rpc, event } = fixture();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+    benefit_id: POLAR_BENEFIT_ID, status: "granted", customer_id: "c1",
+    expires_at: new Date(Date.now() + 5000).toISOString(),
+  }));
+  await send("/api/v1/billing/activate-license", { licenseKey: "test" });
+  await event("subscription.active", {});
+  vi.advanceTimersByTime(6000);
+  expect((await rpc(rows("A"))).result._meta.entitlement.plan).toBe("FREE");
+});
+
+it("bounds legacy Polar upgrades from the stored payment date on restart", async () => {
+  const { WorkspaceStore } = await import("../src/do/workspaceStore");
+  const sql = createNodeSqliteStorage();
+  const store = new WorkspaceStore(sql);
+  store.initSchema();
+  store.getEntitlement("legacy");
+  sql.exec("UPDATE workspace_meta SET plan = 'PRO'");
+  sql.exec("INSERT INTO billing_events VALUES ('old', 'polar', 'order.paid', 'legacy', '2026-01-01T00:00:00Z')");
+  store.initSchema();
+  expect(store.getEntitlement("legacy", "2026-01-02T00:00:00Z").plan).toBe("PRO");
+  expect(store.getEntitlement("legacy", "2026-02-02T00:00:00Z").plan).toBe("FREE");
+});

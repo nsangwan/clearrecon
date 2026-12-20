@@ -17,7 +17,8 @@ async function call(args: unknown, name = "reconcile_vendor_statement") {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
-  const response = await worker.fetch(request, {} as Env, { waitUntil() {} } as unknown as ExecutionContext);
+  const env = { RECON_WORKSPACE: { getByName: () => ({ consumeStatement: async () => ({ allowed: true }) }) } };
+  const response = await worker.fetch(request, env as unknown as Env, { waitUntil() {} } as unknown as ExecutionContext);
   expect(response.status).toBe(200);
   return await response.json() as any;
 }

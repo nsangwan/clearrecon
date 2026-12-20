@@ -9,6 +9,7 @@ function createMinimalEnv(): Env {
   return {
     RECON_WORKSPACE: {
       getByName: () => ({
+        consumeStatement: async () => ({ allowed: true }),
         checkAiBudget: async () => ({
           allowed: false,
           entitlement: { plan: "free", monthlyTokensUsed: 0, monthlyTokenCap: 75000 },

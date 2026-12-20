@@ -13,7 +13,7 @@ function request(name?: string, args?: unknown) {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-ops-telemetry-test": "1" },
     body: JSON.stringify({
-      jsonrpc: "2.0", id: "probe", method: name ? "tools/call" : "tools/list",
+      jsonrpc: "2.0", id: "normal-call", method: name ? "tools/call" : "tools/list",
       params: { name, arguments: args },
     }),
   });
@@ -31,8 +31,8 @@ describe.each([reconcile, summarize])("%s", name => {
     { statement: { rows: [] }, ledger_raw_text: "  " }, { statement_lines: "[]", ledgerCsv: null },
   ])("returns runnable guidance without friction for %j", async args => {
     const { body, events } = await call(name, args);
-    expect(events).toEqual([expect.objectContaining({ kind: "funnel", stage: "mcp_call" })]);
-    expect(body).toMatchObject({ jsonrpc: "2.0", id: "probe", error: { code: -32602 } });
+    expect(events).toEqual([]);
+    expect(body).toMatchObject({ jsonrpc: "2.0", id: "normal-call", error: { code: -32602 } });
     const example = body.error.data.repairHint.minimalExample;
     expect(body.error.message).toContain(JSON.stringify(example));
     expect((await call(name, example)).body.result.isError).toBe(false);
@@ -48,16 +48,16 @@ describe.each([reconcile, summarize])("%s", name => {
       ? { matches: [expect.anything()], unmatched: [] }
       : { isPennyExact: true });
     expect(events).toEqual([
-      expect.objectContaining({ stage: "mcp_call" }), expect.objectContaining({ stage: "sample_run" }),
+      expect.objectContaining({ stage: "sample_run" }),
     ]);
   });
 
   it.each([{ statementCsv: "Reference,Amount\nINV,unknown" }, { payload: { ledger_csv: "unreadable" } },
-    { statementLines: [{ amountCents: 0 }] }])("reports supplied but unusable data %j", async args => {
+    { statementLines: [{ amountCents: 0 }] }])("repairs supplied but unusable data %j", async args => {
     const { body, events } = await call(name, args);
     const rule = "MCP_PARSE_EMPTY_LINES";
     expect(body.error).toMatchObject({ code: -32602, data: { repairHint: { rule, minimalExample: { isSample: true } } } });
-    expect(events.filter(event => event.kind === "friction")).toEqual([expect.objectContaining({ rule })]);
+    expect(events).toEqual([]);
   });
 });
 
@@ -71,7 +71,7 @@ it("publishes the repair example and accepts its result inside a summary wrapper
   expect(summary.body.result.structuredContent.isPennyExact).toBe(true);
 });
 
-it.each([reconcile, summarize])("POST /mcp only forwards parse friction for real failures from %s", async name => {
+it.each([reconcile, summarize])("POST /mcp never forwards parse friction from %s", async name => {
   const events: OpsEventPayload[] = [];
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil(task: Promise<unknown>) { pending.push(task); } } as ExecutionContext;
@@ -80,7 +80,7 @@ it.each([reconcile, summarize])("POST /mcp only forwards parse friction for real
     return new Response();
   });
   async function post(args: unknown) {
-    const response = await worker.fetch(request(name, args), {} as Env, ctx);
+    const response = await worker.fetch(request(name, args), { RECON_WORKSPACE: { getByName: () => ({ consumeStatement: async () => ({ allowed: true }) }) } } as unknown as Env, ctx);
     await Promise.all(pending);
     expect(response.status).toBe(200);
     return response.json();
@@ -89,7 +89,7 @@ it.each([reconcile, summarize])("POST /mcp only forwards parse friction for real
     expect(await post({})).toMatchObject({ error: { code: -32602, data: { repairHint: {
       minimalExample: { statementLines: [expect.anything()], ledgerLines: [expect.anything()] },
     } } } });
-    expect(events).toEqual([expect.objectContaining({ stage: "mcp_call" })]);
+    expect(events).toEqual([]);
     for (const args of [{ input: lines }, { statement: { rows }, ledger: { rows } }]) {
       expect(await post(args)).toMatchObject({ result: { isError: false } });
     }
@@ -98,7 +98,7 @@ it.each([reconcile, summarize])("POST /mcp only forwards parse friction for real
     expect(await post({ statementCsv: "bad,csv" })).toMatchObject({
       error: { code: -32602, data: { repairHint: { rule } } },
     });
-    expect(events.filter(event => event.kind === "friction")).toEqual([expect.objectContaining({ rule, route: "/mcp" })]);
+    expect(events.filter(event => event.kind === "friction")).toEqual([]);
   } finally {
     spy.mockRestore();
   }

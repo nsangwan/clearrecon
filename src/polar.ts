@@ -2,7 +2,7 @@ export const POLAR_ORG_ID = "2ac2e0b7-0186-4cc8-bf1c-108d1e3171ab";
 export const POLAR_PRODUCT_ID = "3d3d32b0-f66f-4bc8-8ace-c9241ff8b1a7";
 export const POLAR_BENEFIT_ID = "a0e4d869-d62e-4e86-9392-dfbf659c447d";
 
-export async function validatePolarLicense(key: string): Promise<boolean> {
+export async function validatePolarLicense(key: string) {
   const response = await fetch("https://api.polar.sh/v1/customer-portal/license-keys/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -15,6 +15,7 @@ export async function validatePolarLicense(key: string): Promise<boolean> {
   if (!response.ok) return false;
 
   const license = await response.json<{
+    customer_id?: string;
     benefit_id?: string;
     status?: string;
     expires_at?: string | null;
@@ -22,5 +23,79 @@ export async function validatePolarLicense(key: string): Promise<boolean> {
   return license?.benefit_id === POLAR_BENEFIT_ID &&
     license.status === "granted" &&
     (license.expires_at == null ||
-      (typeof license.expires_at === "string" && Date.parse(license.expires_at) > Date.now()));
+      (typeof license.expires_at === "string" && Date.parse(license.expires_at) > Date.now())) ? license : false;
+}
+
+export type PolarState = {
+  active: boolean;
+  expires: number;
+  occurred: number;
+  customerId?: string;
+  licenseExpires?: number;
+  blocked?: boolean;
+};
+
+export const monthlyFallback = 31 * 86400_000;
+
+export function polarState(type: string, data: Record<string, unknown>, timestamp: unknown): PolarState | null {
+  const subscription = data.subscription as Record<string, unknown> | undefined;
+  const status = type.startsWith("subscription.") ? data.status : subscription?.status;
+  const occurred = typeof timestamp === "string" ? Date.parse(timestamp) : Date.now();
+  if (!Number.isFinite(occurred)) return null;
+  const end = data.ends_at ?? data.current_period_end ?? data.expires_at ?? subscription?.current_period_end;
+  const expires = end == null ? occurred + monthlyFallback : Date.parse(String(end));
+  const activeStatus = status === "active" || status === "trialing";
+  let active: boolean;
+  switch (type) {
+    case "subscription.active":
+      active = status == null || activeStatus;
+      break;
+    case "subscription.updated":
+    case "subscription.uncanceled":
+      if (!status) return null;
+      active = activeStatus;
+      break;
+    case "subscription.canceled":
+      active = activeStatus && end != null;
+      break;
+    case "order.paid":
+      active = data.paid !== false && (data.status == null || data.status === "paid") &&
+        (status == null || activeStatus);
+      break;
+    case "order.refunded":
+      if (typeof data.refunded_amount === "number" && typeof data.total_amount === "number" &&
+          data.refunded_amount < data.total_amount) return null;
+      active = false;
+      break;
+    case "subscription.revoked":
+    case "subscription.expired":
+    case "subscription.past_due":
+    case "benefit_grant.revoked":
+    case "license_key.revoked":
+      active = false;
+      break;
+    default:
+      return null;
+  }
+  return {
+    active: active && Number.isFinite(expires),
+    blocked: ["order.refunded", "subscription.revoked", "benefit_grant.revoked", "license_key.revoked"].includes(type),
+    expires: Number.isFinite(expires) ? expires : 0, occurred,
+    customerId: typeof data.customer_id === "string" ? data.customer_id : undefined,
+  };
+}
+
+export async function checkLicense(env: Env, key: string): Promise<PolarState | null> {
+  const license = await validatePolarLicense(key);
+  if (!license) return null;
+  const customerId = license.customer_id;
+  const latest = customerId ? await env.RECON_WORKSPACE.getByName("polar:" + customerId).getPolarState() : null;
+  const now = Date.now();
+  if (latest && (!latest.active || latest.expires <= now)) return null;
+  return {
+    active: true, customerId, occurred: latest?.occurred ?? 0,
+    licenseExpires: license.expires_at ? Date.parse(license.expires_at) : undefined,
+    expires: Math.min(latest?.expires ?? now + monthlyFallback,
+      license.expires_at ? Date.parse(license.expires_at) : Infinity),
+  };
 }

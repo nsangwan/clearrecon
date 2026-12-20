@@ -1,3 +1,4 @@
+import { monthlyFallback, type PolarState } from "../polar";
 import { normalizeVendorKey, type LearnedRulePatch } from "../ai/copilot";
 import type {
   ApLedgerLine,
@@ -189,6 +190,11 @@ export class WorkspaceStore {
     `);
 
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS polar_state (
+        id INTEGER PRIMARY KEY, state TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS billing_events (
         event_id TEXT PRIMARY KEY,
         provider TEXT NOT NULL,
@@ -197,6 +203,22 @@ export class WorkspaceStore {
         processed_at TEXT NOT NULL
       )
     `);
+
+    // Older workspaces only recorded the last billing event and an unbounded PRO flag.
+    if (!this.getPolarState()) {
+      const last = this.sql.exec<{ provider: string; processed_at: string; polar_customer_id: string | null }>(
+        `SELECT b.provider, b.processed_at, w.polar_customer_id FROM workspace_meta w
+         JOIN billing_events b ON b.workspace_id = w.workspace_id
+         WHERE w.plan = 'PRO' ORDER BY b.rowid DESC LIMIT 1`
+      ).toArray()[0];
+      if (last?.provider === "polar") {
+        const occurred = Date.parse(last.processed_at);
+        this.savePolarState({
+          active: true, customerId: last.polar_customer_id ?? undefined,
+          occurred: 0, expires: occurred + monthlyFallback,
+        });
+      }
+    }
   }
 
   private ensureMetaRow(workspaceId: string, nowIso = new Date().toISOString()): {
@@ -257,6 +279,13 @@ export class WorkspaceStore {
       row.token_period_ym = ym;
     }
 
+    if (row.plan === "PRO") {
+      const polar = this.getPolarState();
+      if (polar && (!polar.active || polar.expires <= Date.parse(nowIso))) {
+        row.plan = "FREE";
+        row.monthly_ai_token_cap = this.defaultMonthlyTokenCap;
+      }
+    }
     return row;
   }
 
@@ -286,12 +315,16 @@ export class WorkspaceStore {
     workspaceId: string;
     statementFingerprint: string;
     isDemo: boolean;
+    licensed?: boolean;
     nowIso?: string;
   }): { allowed: boolean; entitlement: WorkspaceEntitlement } {
     const nowIso = options.nowIso ?? new Date().toISOString();
     const row = this.ensureMetaRow(options.workspaceId, nowIso);
     const plan: WorkspacePlan = row.plan === "PRO" ? "PRO" : "FREE";
 
+    if (options.licensed) {
+      return { allowed: true, entitlement: { ...this.getEntitlement(options.workspaceId, nowIso), plan: "PRO", canRunNewStatement: true } };
+    }
     if (options.isDemo || plan === "PRO") {
       return { allowed: true, entitlement: this.getEntitlement(options.workspaceId, nowIso) };
     }
@@ -351,7 +384,17 @@ export class WorkspaceStore {
     return this.getEntitlement(workspaceId, nowIso);
   }
 
+  private savePolarState(state: PolarState) {
+    this.sql.exec("INSERT OR REPLACE INTO polar_state (id, state) VALUES (1, ?)", JSON.stringify(state));
+  }
+
+  getPolarState(): PolarState | null {
+    const row = this.sql.exec<{ state: string }>("SELECT state FROM polar_state WHERE id = 1").toArray()[0];
+    return row ? JSON.parse(row.state) : null;
+  }
+
   applyBillingWebhook(options: {
+    polar?: PolarState;
     eventId: string;
     provider: "polar" | "dodo";
     eventType: string;
@@ -367,7 +410,13 @@ export class WorkspaceStore {
         options.eventId
       )
       .toArray();
-    if (existingEvent.length > 0) {
+    const current = this.getPolarState();
+    // A routine subscription edit cannot reverse a full refund or revocation.
+    const blockedUpdate = current?.blocked && ["subscription.updated", "subscription.canceled",
+      "subscription.uncanceled", "subscription.past_due", "subscription.expired"].includes(options.eventType);
+    if (existingEvent.length > 0 || blockedUpdate || (options.polar && current &&
+        (options.polar.occurred < current.occurred ||
+         (options.polar.occurred === current.occurred && !current.active && options.polar.active)))) {
       return { duplicate: true, entitlement: this.getEntitlement(options.workspaceId, nowIso) };
     }
 
@@ -381,23 +430,22 @@ export class WorkspaceStore {
       nowIso
     );
 
+    if (options.polar) {
+      const state = { ...options.polar };
+      if (current?.licenseExpires && current.customerId === state.customerId && options.eventType !== "license_key.granted") {
+        state.licenseExpires = current.licenseExpires;
+        state.expires = Math.min(state.expires, state.licenseExpires);
+      }
+      this.savePolarState(state);
+    }
     const lowerType = options.eventType.toLowerCase();
-    const isCancellation =
-      lowerType.includes("revoked") ||
-      lowerType.includes("canceled") ||
-      lowerType.includes("cancelled") ||
-      lowerType.includes("expired") ||
-      lowerType.includes("refunded");
-    const isUpgrade =
-      !isCancellation &&
-      (lowerType === "license_key.granted" ||
-        lowerType.includes("active") ||
-        lowerType.includes("created") ||
-        lowerType.includes("updated") ||
-        lowerType.includes("paid") ||
-        lowerType.includes("succeeded") ||
-        lowerType.includes("subscription") ||
-        lowerType.includes("order"));
+    const isCancellation = options.provider === "polar" ? options.polar?.active === false :
+      /revoked|cancelled|canceled|expired|refunded/.test(lowerType);
+    const isUpgrade = options.provider === "polar" ? options.polar?.active === true :
+      !isCancellation && /active|created|updated|paid|succeeded|subscription|order/.test(lowerType);
+    if (options.provider === "dodo" && (isUpgrade || isCancellation)) {
+      this.sql.exec("DELETE FROM polar_state");
+    }
 
     if (isUpgrade) {
       const proTokenCap = 500_000;

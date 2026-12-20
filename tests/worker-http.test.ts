@@ -58,6 +58,8 @@ function createMockWorkerEnv(overrides?: Record<string, string>) {
     getByName(name: string) {
       const store = getStore(name);
       return {
+        consumeStatement: store.checkAndRecordStatementUsage.bind(store),
+        getPolarState: store.getPolarState.bind(store),
         async getStatus(workspaceId: string) {
           return {
             entitlement: store.getEntitlement(workspaceId),
@@ -78,6 +80,7 @@ function createMockWorkerEnv(overrides?: Record<string, string>) {
             workspaceId: req.workspaceId,
             statementFingerprint: req.statementFingerprint,
             isDemo: Boolean(req.isDemo),
+            licensed: req.licensed,
           });
           if (!usage.allowed) {
             return {
@@ -498,7 +501,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
   it.each([
     ["decoded", { product_id: "other", metadata: { workspace_id: "ws_other" } }, { ignored: "other_product" }],
-    ["decoded", { external_customer_id: "customer" }, { mode: "license_key_activation" }],
+    ["decoded", { external_customer_id: "customer" }, { ignored: "other_product" }],
     ["raw", { product_id: "3d3d32b0-f66f-4bc8-8ace-c9241ff8b1a7" }, { mode: "license_key_activation" }],
   ] as const)("acknowledges signed Polar events with %s whsec_ bytes", async (encoding, data, result) => {
     const secret = "whsec_" + btoa("test-secret");
@@ -559,6 +562,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     const webhookBody = JSON.stringify({
       type: "subscription.active",
       data: {
+        product_id: "3d3d32b0-f66f-4bc8-8ace-c9241ff8b1a7",
         customer_id: "cust_polar_123",
         metadata: { workspace_id: "ws_billing_1" },
       },
@@ -808,7 +812,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     const noSecretResp = await worker.fetch(
       new Request("https://clearrecon.test/api/webhooks/polar", {
         method: "POST",
-        body: "{}",
+        body: "{}", headers: { "webhook-signature": "v1,invalid" },
       }),
       unconfiguredEnv,
       ctx
@@ -998,7 +1002,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     }
   });
 
-  it("returns HTTP 400 for MISSING_RAW_TEXT without probe telemetry while keeping invalid-row friction and 5xx Sentry capture intact", async () => {
+  it("returns HTTP 400 for MISSING_RAW_TEXT without probe telemetry while suppressing invalid-row friction and keeping 5xx Sentry capture intact", async () => {
     const { env } = createMockWorkerEnv();
     const checkoutUrl = "https://buy.polar.sh/test-checkout";
     Object.assign(env, { POLAR_CHECKOUT_URL: checkoutUrl });
@@ -1085,7 +1089,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
           rule: "MISSING_RAW_TEXT",
         })
       );
-      expect(opsEvents).toContainEqual(
+      expect(opsEvents).not.toContainEqual(
         expect.objectContaining({
           app: "clearrecon",
           kind: "friction",
@@ -1218,8 +1222,8 @@ describe("commercial run telemetry", () => {
     { label: "unbalanced extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT.replace("3,752.50", "3,000.00") }, expected: ["real_run"] },
     { label: "valid extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_STATEMENT_CSV.replaceAll("00842", "00999") }, expected: success },
     { label: "no extracted lines", path: "/api/v1/extract-statement", body: { rawText: "no transactions" }, expected: ["real_run"] },
-    { label: "demo MCP", path: "/mcp", body: mcp(demo), expected: ["mcp_call", ...sample] },
-    { label: "MCP error with HTTP 200", path: "/mcp", body: mcp({}), expected: ["mcp_call"] },
+    { label: "demo MCP", path: "/mcp", body: mcp(demo), expected: sample },
+    { label: "MCP error with HTTP 200", path: "/mcp", body: mcp({}), expected: [] },
     { label: "inline summary", path: "/mcp", body: mcp(custom, "summarize_discrepancies"), expected: ["mcp_call", ...success] },
     { label: "inline dispute", path: "/api/v1/disputes", body: demo, expected: sample },
   ])("$label", async (test) => {
