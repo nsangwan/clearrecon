@@ -130,13 +130,18 @@ describe("MCP tools/list examples, Polar upgrade URLs, and prototype-safe normal
   it("publishes valid first-try copy-pasteable JSON examples on both MCP tools", async () => {
     const listRes = await callMcpRaw({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(listRes.status).toBe(200);
-    const tools = listRes.body.result.tools as Array<{ name: string; description: string }>;
+    const tools = listRes.body.result.tools as Array<{ name: string; description: string; inputSchema: object }>;
     expect(tools).toHaveLength(2);
 
     for (const tool of tools) {
       const exampleJson = tool.description.split("\n").at(-1);
       expect(exampleJson).toBeTruthy();
       const parsedExample = JSON.parse(exampleJson!);
+      expect(tool.inputSchema).toMatchObject({
+        examples: [parsedExample],
+        description: expect.stringContaining("nonzero"),
+        properties: { bankRows: {}, apRows: {} },
+      });
       const callRes = await callMcpRaw({
         jsonrpc: "2.0",
         id: 2,
@@ -159,6 +164,11 @@ describe("MCP tools/list examples, Polar upgrade URLs, and prototype-safe normal
     expect(res.body.error.code).toBe(-32602);
     expect(res.body.error.message).toContain(POLAR_LIVE_TEST_URL);
     expect(res.body.error.data.proUpgrade.checkoutUrl).toBe(POLAR_LIVE_TEST_URL);
+    expect(res.body.error.data.repairHint).toMatchObject({
+      rule: "MCP_PARSE_EMPTY_LINES",
+      checkoutUrl: POLAR_LIVE_TEST_URL,
+      wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
+    });
     const exampleFromMsg = JSON.parse(res.body.error.message.split("\n").at(-1));
     expect(exampleFromMsg).toEqual(res.body.error.data.repairHint.minimalExample);
   });

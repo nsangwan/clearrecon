@@ -1,7 +1,7 @@
 import registry from "../server.json";
 import { CLEARRECON_MCP_PROTOCOL_VERSION, CLEARRECON_MCP_TOOLS } from "./mcp/server";
 
-import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl } from "./pro";
+import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl, wiseInvoiceLinks } from "./pro";
 export { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl };
 export const CLEARRECON_INDEXNOW_KEY = "c1ea44ec0a2027a95f3d8b1e604c2a7f";
 
@@ -158,8 +158,7 @@ export function buildClearReconMcpServerCard(env: Env) {
       proPlan: "ClearRecon Pro ($49/mo)",
       checkoutUrl: polarCheckoutUrl,
       pricingUrl: `${origin}/pricing`,
-      wiseB2bInvoiceUrl: `${origin}/pricing#upgrade-pro`,
-      wiseB2bInvoiceEndpoint: `${origin}/api/v1/lead`,
+      ...wiseInvoiceLinks(origin),
     },
     tools: CLEARRECON_MCP_TOOLS,
   };

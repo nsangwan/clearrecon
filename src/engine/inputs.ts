@@ -5,6 +5,7 @@ import type { ApLedgerLine, StatementLineType, SupplierStatementLine } from "./t
 type Fields = Record<string, unknown>;
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const MAX_JSON_ROWS = 10_000;
 const MAX_UNWRAP_DEPTH = 8;
 const MAX_JSON_UNWRAP_DEPTH = 3;
 const MAX_JSON_STRING_BYTES = 1_500_000;
@@ -24,6 +25,7 @@ export const inputAliases = {
   ],
   statementLines: [
     "statement_lines", "statement_rows", "statementRows", "vendor_rows", "vendorRows",
+    "bankRows", "bank_rows",
     "supplier_lines", "supplierLines", "supplier_rows", "supplierRows", "vendor_lines", "vendorLines",
     "statement_items", "statementItems", "statement_entries", "statementEntries",
     "statement_transactions", "statementTransactions",
@@ -78,6 +80,7 @@ export const sideAliases = {
 export const lineAliases = {
   amountCents: ["amount_cents", "totalCents", "total_cents"],
   amount: [
+    "transactionAmount", "transaction_amount", "txnAmount", "txn_amount",
     "total", "total_amount", "totalAmount", "net_amount", "netAmount", "gross_amount", "grossAmount",
     "value", "amount_due", "amountDue", "invoice_amount", "invoiceAmount", "bill_amount", "billAmount",
     "open_balance", "openBalance", "line_amount", "lineAmount", "subtotal", "sub_total", "amt", "balance",
@@ -552,6 +555,11 @@ function normalizeRow(item: unknown): Fields {
       row[canonical] = value;
     }
   }
+  // Empty spreadsheet cells are absent. A numeric zero remains explicit.
+  for (const key of ["debit", "credit", "amount", "amountCents"]) {
+    const value = row[key];
+    if (value == null || (typeof value === "string" && !value.trim())) delete row[key];
+  }
   // A running balance or other amount alias must not displace existing debit/credit columns.
   if ((hasInput(row.debit) || hasInput(row.credit)) && !hasExplicitAmount) {
     delete row.amount;
@@ -586,6 +594,21 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
       args[canonical] = value;
     }
   }
+  // A rows envelope may contain both sides. Only copy recognized side fields,
+  // and never replace an explicit outer side or promote nested options.
+  const nested = tryJsonRows(args.rows) ?? args.rows;
+  if (isPlainObject(nested)) {
+    for (const [side, names] of Object.entries(sideAliases)) {
+      const keys = [side + "Lines", side + "Csv", side + "RawText", ...names];
+      const supplied = keys.some(key => args[key] != null);
+      for (const [key, value] of Object.entries(nested)) {
+        const field = NORMALIZED_INPUT_KEY_MAP[normalizeFieldKey(key)];
+        if (!keys.includes(field)) continue;
+        delete args.rows;
+        if (!supplied) args[field] ??= value;
+      }
+    }
+  }
   for (const key of ["statementOpening", "ledgerOpening", "maxWriteOff"]) {
     const value = args[key];
     const cents = key + "Cents";
@@ -608,7 +631,8 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
   }
 
   // Unscoped rows supply the statement by default, or the missing ledger.
-  const rows = args.rows ?? args.transactions;
+  const data = typeof args.data === "string" ? tryJsonRows(args.data) : args.data;
+  const rows = args.rows ?? args.transactions ?? (Array.isArray(data) ? data : undefined);
   if (rows != null) {
     if (![args.statementLines, args.statementCsv, args.statementRawText].some(hasInput)) args.statementLines = rows;
     else if (![args.ledgerLines, args.ledgerCsv, args.ledgerRawText].some(hasInput)) args.ledgerLines = rows;
@@ -657,6 +681,7 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
     items = unwrapRows(items);
     if (items == null) continue;
     if (!Array.isArray(items)) throw new TypeError("Expected a row array");
+    if (items.length > MAX_JSON_ROWS) throw new RangeError("Too many rows");
     if (items.length > 0 && items.every(entry => typeof entry === "string")) {
       const strEntries = (items as string[]).map(s => s.trim()).filter(Boolean);
       if (strEntries.length > 0 && strEntries.every(s => s.startsWith("{"))) {

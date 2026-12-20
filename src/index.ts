@@ -426,6 +426,17 @@ const router = {
         const { rawText, defaultCurrency } = parsedExtract;
 
         if (!rawText.trim()) {
+          const example = { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" };
+          const upgrade = proUpgrade(env);
+          const repairHint = {
+            rule: "MISSING_RAW_TEXT",
+            acceptedFields: ["rawText", "text", "statementText", "csvText"],
+            missingOrInvalidFields: ["rawText"],
+            recommendedAction: "Send nonempty statement text in rawText, or send the text directly with Content-Type: text/plain.",
+            minimalExample: example,
+            checkoutUrl: upgrade.checkoutUrl,
+            wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
+          };
           emitOps(ctx, request, {
             app: OPS_APP,
             kind: "friction",
@@ -437,9 +448,10 @@ const router = {
           return jsonResponse(
             {
               ok: false,
-              error:
-                'Missing rawText: pass supplier PDF text, OCR lines, CSV, or email statement text in "rawText" (or "text" / "statementText" / "csvText" / Content-Type: text/plain). Example: {"rawText":"2026-03-31 INV-1001 1250.00","defaultCurrency":"USD"}',
-              example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
+              error: `Missing rawText. ${repairHint.recommendedAction} Example: ${JSON.stringify(example)}`,
+              example,
+              repairHint,
+              proUpgrade: upgrade,
             },
             400
           );
@@ -627,9 +639,7 @@ const router = {
             route: pathname,
             category: "verifier_fail",
             rule: "PARSE_EMPTY_LINES",
-            message: sanitizeOpsMessage(
-              `No valid statement or AP ledger lines parsed${warnings[0] ? `: ${warnings[0]}` : ""}`
-            ),
+            message: "No valid statement or AP ledger lines parsed.",
           });
           return jsonResponse(
             {
@@ -701,7 +711,7 @@ const router = {
             category: "verifier_fail",
             rule: firstRule,
             message: sanitizeOpsMessage(
-              `${rpcRes.result.detectedLedgerFormat}: ${rpcRes.result.unmatched.length} unmatched item(s), ${warnings.length} parse warning(s), isPennyExact=${rpcRes.result.balanceProof.isPennyExact}`
+              `${rpcRes.result.unmatched.length} unmatched item(s), ${warnings.length} parse warning(s), isPennyExact=${rpcRes.result.balanceProof.isPennyExact}`
             ),
           });
         }

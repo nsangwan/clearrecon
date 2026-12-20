@@ -64,3 +64,55 @@ describe("MCP input repair", () => {
     expect((await call(name, rows)).stages).toEqual(["mcp_call", "real_run", "own_data_success"]);
   });
 });
+
+describe("MCP row recovery", () => {
+  const tool = "reconcile_vendor_statement";
+  const row = { reference: "INV-89", amount: "73.19" };
+  const csv = "Reference,Amount\nINV-89,73.19";
+  it.each([
+    { bankRows: [{ ref: row.reference, txnAmount: row.amount }], apRows: [row] },
+    { bank_rows: JSON.stringify([row]), ap_rows: csv },
+    { statement: { rows: [row] }, ledger: JSON.stringify([row]) },
+    { data: [row], ledger: csv },
+    { statement: csv, data: JSON.stringify([row]) },
+    { data: { rows: { statement: [row], ledger: [row] } } },
+    { rows: JSON.stringify({ bankRows: [row], apRows: [row] }) },
+    { rows: { bankRows: [{ amount: 99 }], apRows: [row], statementOpening: 999 }, statement: [row] },
+    { statement: [{ ...row, debit: " ", credit: null, amountCents: "" }],
+      ledger: [{ reference: row.reference, amount: "", credit: row.amount }] },
+    { statement: [{ ref: row.reference, "Transaction Amount": row.amount }], ledger: [row] },
+  ])("matches supplied cents for %j", async args => {
+    const { body } = await call(tool, args);
+    expect(body.result.structuredContent).toMatchObject({
+      matches: [expect.anything()], unmatched: [],
+      balanceProof: { statementClosingCents: 7319, ledgerClosingCents: 7319 },
+    });
+  });
+
+  it.each([
+    { rows: { bankRows: [{ reference: "private@example.org" }] } },
+    { data: [{ amountCents: 0, transactionAmount: 123 }] },
+    { statement: [{ debit: 0, credit: 0, amount: 123 }] },
+    { bankRows: "Reference,Amount", apRows: [] },
+    JSON.parse('{"rows":{"__proto__":{"bankRows":[{"amount":99}]},"constructor":{"prototype":{"amount":99}},"apRows":[]}}'),
+  ])("never manufactures a line for %j", async args => {
+    const { body, events } = await call(tool, args);
+    expect(body.error.data.repairHint.rule).toBe("MCP_PARSE_EMPTY_LINES");
+    expect(JSON.stringify(events)).not.toContain("private@example.org");
+    expect(Object.prototype).not.toHaveProperty("amount");
+  });
+
+  it("rejects oversize arrays and malformed money without partial results", async () => {
+    for (const data of [Array(10001).fill({}), [{ amount: [] }]]) {
+      const { body } = await call(tool, { data, ledger: [row] });
+      expect(body.error.data.repairHint.rule).toBe("MCP_PARSE_INVALID_LINES");
+    }
+  });
+
+  it("keeps caller-controlled tool names and formats out of telemetry", async () => {
+    const value = "private@example.org";
+    for (const { events } of [await call(value, {}), await call(tool, { bankRows: [row], forceLedgerFormat: value })]) {
+      expect(JSON.stringify(events)).not.toContain(value);
+    }
+  });
+});

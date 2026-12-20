@@ -51,6 +51,13 @@ export function getPublicConfig(env: Env) {
   };
 }
 
+export function wiseInvoiceLinks(origin = CLEARRECON_CANONICAL_ORIGIN) {
+  return {
+    wiseB2bInvoiceUrl: `${origin}/pricing#upgrade-pro`,
+    wiseB2bInvoiceEndpoint: `${origin}/api/v1/lead`,
+  };
+}
+
 export function proUpgrade(
   env: Env,
   publicBaseUrl = CLEARRECON_CANONICAL_ORIGIN
@@ -64,6 +71,7 @@ export function proUpgrade(
       "Google Sheets add-on and hosted MCP endpoint",
     ],
     checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
+    ...wiseInvoiceLinks(publicBaseUrl),
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
 }

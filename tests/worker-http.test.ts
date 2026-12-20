@@ -1000,6 +1000,8 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
   it("returns HTTP 400 for MISSING_RAW_TEXT without sending Sentry events while keeping ops friction and 5xx Sentry capture intact", async () => {
     const { env } = createMockWorkerEnv();
+    const checkoutUrl = "https://buy.polar.sh/test-checkout";
+    Object.assign(env, { POLAR_CHECKOUT_URL: checkoutUrl });
     const pending: Promise<unknown>[] = [];
     const ctx = {
       waitUntil(p: Promise<unknown>) {
@@ -1040,6 +1042,15 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
       const body = (await res.json()) as { ok: boolean; error: string };
       expect(body.ok).toBe(false);
       expect(body.error).toContain("Missing rawText");
+      const minimalExample = { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" };
+      expect(body).toMatchObject({
+        example: minimalExample,
+        repairHint: {
+          rule: "MISSING_RAW_TEXT", minimalExample, checkoutUrl,
+          wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
+        },
+        proUpgrade: { checkoutUrl, wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead" },
+      });
 
       const mcpInvalidRes = await worker.fetch(
         new Request("https://clearrecon.pistacks.com/mcp", {

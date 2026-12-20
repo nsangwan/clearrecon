@@ -3,7 +3,7 @@ import { proUpgrade } from "../pro";
 import { extractStatementDeterministic, parseLedgerInput } from "../ai/extractor";
 import { formatCents } from "../engine/money";
 import {
-  inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
+  MAX_JSON_ROWS, inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
   normalizeJsonStatementLines, normalizeJsonLedgerLines, parseJsonBounded, unwrapToolArgs, type RawLineInput,
 } from "../engine/inputs";
 import { parseStatementCsv } from "../engine/parsers";
@@ -97,7 +97,7 @@ const RECONCILIATION_INPUTS = {
     description: "Days around statementCutoffDate to flag payments in transit, e.g. 3. Defaults to zero (disabled).",
   },
   ...Object.fromEntries(shorthand),
-  rows: { type: ["array", "string"], description: "Statement rows, or ledger rows when a statement is supplied." },
+  rows: { type: ["array", "string", "object"], description: "Statement rows, ledger rows if a statement is supplied, or an object containing both statement and ledger." },
   transactions: { type: ["array", "string"], description: "Alias for rows." },
   ledgerRawText: { type: "string", description: "AP text, e.g. 2026-03-31 INV-42 125.00 Cr. Used when ledgerCsv is empty." },
   isSample: {
@@ -162,9 +162,11 @@ const exampleInvoice = { reference: "INV-1001", amount: "1250.00" };
 const exampleArgs = { isSample: true, statementLines: [exampleInvoice], ledgerLines: [exampleInvoice] };
 const wrappers = ["input", "data", "payload"];
 const wrapperSchemas = Object.fromEntries(wrappers.map(name => [name, {
-  type: "object",
-  description: "Optional wrapper for the same tool arguments.",
+  type: name === "data" ? ["object", "string", "array"] : ["object", "string"],
+  description: "Optional wrapper for the same arguments as an object or JSON string." + (name === "data" ? " An array is treated like rows." : ""),
 }]));
+
+const rowGuidance = `For a comparison send statementLines and ledgerLines, each with up to ${MAX_JSON_ROWS} JSON rows. Include a reference and a nonzero decimal amount, integer amountCents, or net debit/credit per row. CSV needs data below the header. Use isSample only for test data.`;
 
 export const CLEARRECON_MCP_TOOLS = [
   {
@@ -174,6 +176,8 @@ export const CLEARRECON_MCP_TOOLS = [
       "Runs ClearRecon's 100% deterministic 5-pass integer-cent reconciliation engine comparing a supplier statement (CSV/TSV, unstructured text, or JSON lines) against an Accounts Payable ledger from TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, or Generic CSV. Proves closing balance gap to $0.00 unexplained drift and classifies missing invoices, duplicate charges, unapplied credits, bank wire fees, typo references, split remittances, and payments in transit. Example arguments\n" + JSON.stringify(exampleArgs),
     inputSchema: {
       type: "object",
+      examples: [exampleArgs],
+      description: rowGuidance,
       properties: withAliases({ ...RECONCILIATION_INPUTS, ...wrapperSchemas }, inputAliases),
     },
   },
@@ -184,6 +188,8 @@ export const CLEARRECON_MCP_TOOLS = [
       "Summarizes AP reconciliation discrepancies from either a ReconciliationResult object or raw supplier statement + AP ledger inputs. Returns the penny-verified Balance Proof equation, categorized action buckets (missing supplier invoices needing PDF copies, duplicate charges to reject, unapplied credit notes, wire/FX variances, payments in transit), a ready-to-send vendor AR follow-up email draft, and an ERP adjustment CSV (TALLY, XERO, or QUICKBOOKS_ONLINE). Example arguments\n" + JSON.stringify(exampleArgs),
     inputSchema: {
       type: "object",
+      examples: [exampleArgs],
+      description: "Pass a complete reconciliationResult or provide raw inputs. " + rowGuidance,
       properties: withAliases({
         reconciliationResult: {
           type: "object",
@@ -340,13 +346,15 @@ function invalidToolInput(
       "ledgerCsv | ledgerLines",
     ],
     recommendedAction: (summary ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply" : "Supply")
-      + ' statement and ledger rows with a reference and a nonzero decimal amount, e.g. "1250.00". You can also use amountCents or debit/credit.',
+      + ' statement and ledger rows with a reference and a nonzero decimal amount, e.g. "1250.00". You can also use amountCents or debit/credit. Include CSV data below the header. Zero and missing amounts produce no lines.',
     minimalExample: exampleArgs,
+    checkoutUrl: upgrade.checkoutUrl,
+    wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
   };
   const message = [
     `Invalid params. ${repairHint.recommendedAction}`,
-    `Accepted fields include ${acceptedFields.join(", ")}.`,
-    `Upgrade to ${upgrade.plan}: ${upgrade.checkoutUrl}.`,
+    "Use statementLines and ledgerLines, or statementCsv and ledgerCsv. Plain text fields include statementRawText and ledger_raw_text.",
+    `Upgrade to ${upgrade.plan}: ${upgrade.checkoutUrl}. Wise B2B invoice: ${upgrade.wiseB2bInvoiceUrl}.`,
     `Example arguments\n${JSON.stringify(repairHint.minimalExample)}`,
   ].join(" ");
   onOpsEvent?.({
@@ -677,7 +685,7 @@ export async function handleClearReconMcpPost(
       kind: "funnel",
       stage: "mcp_call",
       route: "/mcp",
-      context: toolName || "unknown",
+      context: CLEARRECON_MCP_TOOLS.some(tool => tool.name === toolName) ? toolName : "unknown",
     });
 
     let args = rawArgs;
@@ -710,7 +718,7 @@ export async function handleClearReconMcpPost(
           category: "verifier_fail",
           rule: firstRule,
           message: sanitizeOpsMessage(
-            `${outcome.result.detectedLedgerFormat}: ${outcome.result.unmatched.length} unmatched item(s), isPennyExact=${outcome.result.balanceProof.isPennyExact}`
+            `${outcome.result.unmatched.length} unmatched item(s), isPennyExact=${outcome.result.balanceProof.isPennyExact}`
           ),
         });
       }
