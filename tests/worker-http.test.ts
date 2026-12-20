@@ -971,7 +971,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
           route: "/api/v1/reconcile",
         })
       );
-      expect(captured).toContainEqual(
+      expect(captured).not.toContainEqual(
         expect.objectContaining({
           app: "clearrecon",
           kind: "friction",
@@ -980,7 +980,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
           rule: "PARSE_EMPTY_LINES",
         })
       );
-      expect(captured).toContainEqual(
+      expect(captured).not.toContainEqual(
         expect.objectContaining({
           app: "clearrecon",
           kind: "friction",
@@ -998,7 +998,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
     }
   });
 
-  it("returns HTTP 400 for MISSING_RAW_TEXT without sending Sentry events while keeping ops friction and 5xx Sentry capture intact", async () => {
+  it("returns HTTP 400 for MISSING_RAW_TEXT without probe telemetry while keeping invalid-row friction and 5xx Sentry capture intact", async () => {
     const { env } = createMockWorkerEnv();
     const checkoutUrl = "https://buy.polar.sh/test-checkout";
     Object.assign(env, { POLAR_CHECKOUT_URL: checkoutUrl });
@@ -1076,7 +1076,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
       await Promise.all(pending);
 
-      expect(opsEvents).toContainEqual(
+      expect(opsEvents).not.toContainEqual(
         expect.objectContaining({
           app: "clearrecon",
           kind: "friction",

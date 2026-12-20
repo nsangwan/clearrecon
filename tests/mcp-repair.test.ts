@@ -20,6 +20,13 @@ describe("MCP input repair", () => {
   const summarize = "summarize_discrepancies";
   const fields = ["statementCsv | statementRawText | statementLines", "ledgerCsv | ledgerLines"];
 
+  const rows = [{ reference: "INV-1", amountCents: 7319 }];
+  it.each([{ lines: rows }, { input: rows }, { data: { csv: "Date,Reference,Amount\n2026-03-31,INV-1,73.19" } }]
+    .map(args => ({ args })))("recovers statement input $args", async ({ args }) => {
+    const { body } = await call(reconcile, args);
+    expect(body.result.structuredContent.balanceProof.statementClosingCents).toBe(7319);
+  });
+
   it.each([
     [reconcile, {}, "MCP_PARSE_EMPTY_LINES", false],
     [reconcile, { statementLine: [], ledgerCsv: " " }, "MCP_PARSE_EMPTY_LINES", false],

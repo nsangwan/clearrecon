@@ -1,9 +1,10 @@
+import { MAX_BODY_BYTES, readBoundedBody } from "../requestBody";
 import registry from "../../server.json";
 import { proUpgrade } from "../pro";
 import { extractStatementDeterministic, parseLedgerInput } from "../ai/extractor";
 import { formatCents } from "../engine/money";
 import {
-  MAX_JSON_ROWS, inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
+  MAX_JSON_ROWS, hasReconciliationData, inputAliases, lineAliases, sideAliases, normalizeReconciliationArgs,
   normalizeJsonStatementLines, normalizeJsonLedgerLines, parseJsonBounded, unwrapToolArgs, type RawLineInput,
 } from "../engine/inputs";
 import { parseStatementCsv } from "../engine/parsers";
@@ -73,6 +74,8 @@ const shorthand = Object.entries(sideAliases).flatMap(([side, names]) =>
 );
 
 const RECONCILIATION_INPUTS = {
+  lines: { type: ["array", "string"], description: "Statement rows or CSV lines when no explicit statement is supplied." },
+  csv: { type: ["string", "array"], description: "Statement CSV text or lines when no explicit statement is supplied." },
   statementOpening: { type: ["string", "number"], description: "Supplier opening balance in decimal units, e.g. 50.00. statementOpeningCents takes precedence." },
   ledgerOpening: { type: ["string", "number"], description: "AP opening balance in decimal units, e.g. 50.00. ledgerOpeningCents takes precedence." },
   maxWriteOff: { type: ["string", "number"], description: "Maximum write-off in decimal units, e.g. 15.00. maxWriteOffCents takes precedence." },
@@ -162,8 +165,8 @@ const exampleInvoice = { reference: "INV-1001", amount: "1250.00" };
 const exampleArgs = { isSample: true, statementLines: [exampleInvoice], ledgerLines: [exampleInvoice] };
 const wrappers = ["input", "data", "payload"];
 const wrapperSchemas = Object.fromEntries(wrappers.map(name => [name, {
-  type: name === "data" ? ["object", "string", "array"] : ["object", "string"],
-  description: "Optional wrapper for the same arguments as an object or JSON string." + (name === "data" ? " An array is treated like rows." : ""),
+  type: ["object", "string", "array"],
+  description: "Supply an argument object, JSON string, CSV text or row array.",
 }]));
 
 const rowGuidance = `For a comparison send statementLines and ledgerLines, each with up to ${MAX_JSON_ROWS} JSON rows. Include a reference and a nonzero decimal amount, integer amountCents, or net debit/credit per row. CSV needs data below the header. Use isSample only for test data.`;
@@ -208,12 +211,6 @@ export const CLEARRECON_MCP_TOOLS = [
 ];
 
 export { unwrapToolArgs };
-
-function hasReconciliationData(args: Record<string, unknown>) {
-  // Normalization has already folded aliases, side wrappers and ledgerRawText into these fields.
-  return [args.statementLines, args.ledgerLines].some(rows => Array.isArray(rows) && rows.length > 0)
-    || [args.statementCsv, args.statementRawText, args.ledgerCsv].some(text => typeof text === "string" && text.trim() !== "");
-}
 
 function parseReconciliationInputs(args: Record<string, unknown>) {
   const currency =
@@ -334,7 +331,7 @@ function invalidToolInput(
     "statementLines", "statementCsv", "statementRawText", "ledgerLines", "ledgerCsv", "ledgerRawText",
     ...inputAliases.statementLines, ...inputAliases.statementCsv, ...inputAliases.statementRawText,
     ...inputAliases.ledgerLines, ...inputAliases.ledgerCsv, ...inputAliases.ledgerRawText,
-    ...sideAliases.statement, ...sideAliases.ledger, "rows", "transactions", ...wrappers,
+    ...sideAliases.statement, ...sideAliases.ledger, "rows", "transactions", "lines", "csv", ...wrappers,
   ];
   const upgrade = proUpgrade(env);
   const repairHint = {
@@ -517,47 +514,6 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
   };
 }
 
-const MAX_MCP_BODY_BYTES = 1_500_000;
-
-async function readBoundedMcpBody(
-  request: Request,
-  maxBytes = MAX_MCP_BODY_BYTES
-): Promise<{ ok: true; text: string } | { ok: false }> {
-  const contentLength = Number.parseInt(request.headers.get("content-length") || "0", 10);
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    return { ok: false };
-  }
-  if (!request.body) {
-    const text = await request.text();
-    return new TextEncoder().encode(text).byteLength > maxBytes ? { ok: false } : { ok: true, text };
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { ok: false };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, text: new TextDecoder().decode(merged) };
-}
-
 export async function handleClearReconMcpPost(
   request: Request,
   env: Env,
@@ -566,7 +522,7 @@ export async function handleClearReconMcpPost(
   status: number;
   body: unknown | null;
 }> {
-  const bodyRead = await readBoundedMcpBody(request);
+  const bodyRead = await readBoundedBody(request);
   if (!bodyRead.ok) {
     return {
       status: 413,
@@ -575,7 +531,7 @@ export async function handleClearReconMcpPost(
         id: null,
         error: {
           code: -32600,
-          message: `Request payload exceeds maximum size of ${MAX_MCP_BODY_BYTES} bytes.`,
+          message: `Request payload exceeds maximum size of ${MAX_BODY_BYTES} bytes.`,
         },
       },
     };

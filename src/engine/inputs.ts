@@ -227,7 +227,7 @@ const EXTRACT_TEXT_KEYS = [
   "extractedText", "extracted_text", "csv", "tsv", "body",
   "document", "documentText", "document_text",
   "ocrText", "ocr_text", "ocr", "pdfText", "pdf_text", "emailText", "email_text", "email",
-  "lines", "raw", "markdown", "data", "payload", "input",
+  "lines", "raw", "markdown", "data", "payload", "input", "params", "arguments", "args",
 ] as const;
 
 const EXACT_EXTRACT_TEXT_KEYS = new Set<string>(EXTRACT_TEXT_KEYS);
@@ -257,12 +257,9 @@ function coerceExtractTextValue(value: unknown, depth = 0): { rawText: string; c
   if (depth >= MAX_UNWRAP_DEPTH) return { rawText: "" };
   if (typeof value === "string") {
     const trimmed = value.trim();
-    if (/^[\{"]/.test(trimmed)) {
+    if (/^[\[{"]/.test(trimmed)) {
       const parsed = parseJsonBounded(trimmed);
-      if (parsed.ok && isPlainObject(parsed.value)) {
-        const nested = extractFieldsFromObject(parsed.value, depth + 1);
-        return { rawText: nested.rawText, currency: nested.currency };
-      }
+      if (parsed.ok) return coerceExtractTextValue(parsed.value, depth + 1);
     }
     return { rawText: value };
   }
@@ -290,44 +287,9 @@ function coerceExtractTextValue(value: unknown, depth = 0): { rawText: string; c
   return { rawText: "" };
 }
 
-function extractFieldsFromObject(
-  obj: Record<string, unknown>,
-  depth = 0
-): { rawText: string; defaultCurrency: string; currency?: string } {
-  if (depth >= MAX_UNWRAP_DEPTH) return { rawText: "", defaultCurrency: "USD" };
-  const fields = unwrapToolArgs(obj);
-  let rawText = "";
-  let nestedCurrency: string | undefined;
-
-  for (const key of EXTRACT_TEXT_KEYS) {
-    if (!Object.hasOwn(fields, key)) continue;
-    const candidate = coerceExtractTextValue(fields[key], depth + 1);
-    if (candidate.rawText.trim()) {
-      rawText = candidate.rawText;
-      nestedCurrency = candidate.currency;
-      break;
-    }
-  }
-
-  if (!rawText) {
-    for (const [key, value] of Object.entries(fields)) {
-      if (UNSAFE_KEYS.has(key) || EXACT_EXTRACT_TEXT_KEYS.has(key)) continue;
-      if (!NORMALIZED_EXTRACT_TEXT_KEYS.has(normalizeFieldKey(key))) continue;
-      const candidate = coerceExtractTextValue(value, depth + 1);
-      if (candidate.rawText.trim()) {
-        rawText = candidate.rawText;
-        nestedCurrency = candidate.currency;
-        break;
-      }
-    }
-  }
-
-  const explicitCurrency = extractCurrencyFromFields(fields) ?? nestedCurrency;
-  return {
-    rawText,
-    defaultCurrency: explicitCurrency ?? "USD",
-    currency: explicitCurrency,
-  };
+function extractFieldsFromObject(obj: Fields) {
+  const { rawText, currency } = coerceExtractTextValue(obj);
+  return { rawText, defaultCurrency: currency ?? "USD" };
 }
 
 export function parseExtractStatementBody(
@@ -337,45 +299,17 @@ export function parseExtractStatementBody(
   const contentType = contentTypeHeader.toLowerCase();
   const trimmed = rawBody.trim();
 
-  if (contentType.startsWith("text/")) {
-    if (/^[\[{"]/.test(trimmed)) {
+  const isForm = contentType.startsWith("application/x-www-form-urlencoded");
+  if (contentType.startsWith("text/") || isForm) {
+    // A decoded empty JSON envelope is still empty, never literal statement text.
+    if (/^[\[{"]/.test(trimmed) || trimmed === "null") {
       const parsed = parseJsonBounded(trimmed);
       if (parsed.ok) {
-        if (isPlainObject(parsed.value)) {
-          const extracted = extractFieldsFromObject(parsed.value);
-          if (extracted.rawText.trim()) {
-            return { ok: true, rawText: extracted.rawText, defaultCurrency: extracted.defaultCurrency };
-          }
-        } else if (typeof parsed.value === "string" && parsed.value.trim()) {
-          return { ok: true, rawText: parsed.value, defaultCurrency: "USD" };
-        } else if (Array.isArray(parsed.value)) {
-          const joined = coerceExtractTextValue(parsed.value);
-          if (joined.rawText.trim()) {
-            return { ok: true, rawText: joined.rawText, defaultCurrency: "USD" };
-          }
-        }
+        const { rawText, currency } = coerceExtractTextValue(parsed.value);
+        return { ok: true, rawText, defaultCurrency: currency ?? "USD" };
       }
     }
-    return { ok: true, rawText: rawBody, defaultCurrency: "USD" };
-  }
-
-  if (contentType.startsWith("application/x-www-form-urlencoded")) {
-    // Handle common `curl -d '{"rawText":...}'` calls that omit `-H 'Content-Type: application/json'`.
-    if (/^[\[{"]/.test(trimmed)) {
-      const parsed = parseJsonBounded(trimmed);
-      if (parsed.ok) {
-        if (isPlainObject(parsed.value)) {
-          const extracted = extractFieldsFromObject(parsed.value);
-          return { ok: true, rawText: extracted.rawText, defaultCurrency: extracted.defaultCurrency };
-        }
-        if (typeof parsed.value === "string") {
-          return { ok: true, rawText: parsed.value, defaultCurrency: "USD" };
-        }
-        if (Array.isArray(parsed.value)) {
-          return { ok: true, rawText: coerceExtractTextValue(parsed.value).rawText, defaultCurrency: "USD" };
-        }
-      }
-    }
+    if (!isForm) return { ok: true, rawText: rawBody, defaultCurrency: "USD" };
     const formObj = Object.create(null) as Record<string, unknown>;
     for (const [k, v] of new URLSearchParams(rawBody).entries()) {
       if (!UNSAFE_KEYS.has(k) && formObj[k] === undefined) formObj[k] = v;
@@ -583,6 +517,12 @@ function hasInput(value: unknown) {
   return value != null;
 }
 
+export function hasReconciliationData(args: Record<string, unknown>) {
+  // Normalization has already folded aliases, side wrappers and ledgerRawText into these fields.
+  return [args.statementLines, args.ledgerLines].some(rows => Array.isArray(rows) && rows.length > 0)
+    || [args.statementCsv, args.statementRawText, args.ledgerCsv].some(text => typeof text === "string" && text.trim() !== "");
+}
+
 export function normalizeReconciliationArgs(input: Fields): Fields {
   const args = canonicalize(input, inputAliases);
   // Fold case/hyphen/space-variant own top-level keys (e.g. "StatementCsv", "ledger-lines")
@@ -637,10 +577,20 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
     if (![args.statementLines, args.statementCsv, args.statementRawText].some(hasInput)) args.statementLines = rows;
     else if (![args.ledgerLines, args.ledgerCsv, args.ledgerRawText].some(hasInput)) args.ledgerLines = rows;
   }
+  // Bare statement wrappers never override an explicit side or become a second ledger.
+  if (![args.statementLines, args.statementCsv, args.statementRawText].some(hasInput)) {
+    const bare = [args.lines, args.csv, args.input, args.data, args.payload, args.body]
+      .find(value => hasInput(value) && (Array.isArray(value) || typeof value === "string"));
+    if (bare !== undefined) args.statementLines = bare;
+  }
   for (const side of Object.keys(sideAliases)) {
     const key = side + "Lines";
     const csv = side + "Csv";
     const raw = side + "RawText";
+    if (!hasInput(args[key]) && (Array.isArray(args[csv]) || isPlainObject(args[csv]))) {
+      args[key] = args[csv];
+      delete args[csv];
+    }
     let items = unwrapRows(args[key]);
     if (typeof items === "string") {
       const trimmed = items.trim();
@@ -679,6 +629,11 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
       }
     }
     items = unwrapRows(items);
+    if (typeof items === "string") {
+      if (!hasInput(args[csv])) args[csv] = items;
+      delete args[key];
+      continue;
+    }
     if (items == null) continue;
     if (!Array.isArray(items)) throw new TypeError("Expected a row array");
     if (items.length > MAX_JSON_ROWS) throw new RangeError("Too many rows");

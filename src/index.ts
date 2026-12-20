@@ -1,3 +1,4 @@
+import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
 import { POLAR_PRODUCT_ID, validatePolarLicense } from "./polar";
 import { getPolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
@@ -12,6 +13,7 @@ import {
 } from "./do/workspaceStore";
 import { DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS, DEMO_STATEMENT_CSV, isSampleInput } from "./engine/demo";
 import {
+  hasReconciliationData,
   normalizeJsonLedgerLines,
   normalizeJsonStatementLines,
   normalizeReconciliationArgs,
@@ -109,16 +111,10 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-async function readBoundedText(request: Request, maxBytes = 1_500_000): Promise<string> {
-  const contentLength = Number.parseInt(request.headers.get("content-length") || "0", 10);
-  if (contentLength > maxBytes) {
-    throw new PayloadTooLargeError(maxBytes);
-  }
-  const text = await request.text();
-  if (text.length > maxBytes) {
-    throw new PayloadTooLargeError(maxBytes);
-  }
-  return text;
+async function readBoundedText(request: Request, maxBytes = MAX_BODY_BYTES): Promise<string> {
+  const result = await readBoundedBody(request, maxBytes);
+  if (!result.ok) throw new PayloadTooLargeError(maxBytes);
+  return result.text;
 }
 
 async function computeStatementFingerprint(
@@ -413,42 +409,23 @@ const router = {
         const rawBody = await readBoundedText(request);
         const contentType = request.headers.get("content-type") || "";
         const parsedExtract = parseExtractStatementBody(rawBody, contentType);
-        if (!parsedExtract.ok) {
-          return jsonResponse(
-            {
-              ok: false,
-              error: parsedExtract.error,
-              example: { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" },
-            },
-            400
-          );
-        }
-        const { rawText, defaultCurrency } = parsedExtract;
-
-        if (!rawText.trim()) {
+        if (!parsedExtract.ok || !parsedExtract.rawText.trim()) {
           const example = { rawText: "2026-03-31 INV-1001 1250.00", defaultCurrency: "USD" };
           const upgrade = proUpgrade(env);
           const repairHint = {
             rule: "MISSING_RAW_TEXT",
-            acceptedFields: ["rawText", "text", "statementText", "csvText"],
+            acceptedFields: ["rawText", "raw_text", "text", "statementText", "statement", "content", "body", "csv", "csvText", "lines", "input", "data"],
             missingOrInvalidFields: ["rawText"],
             recommendedAction: "Send nonempty statement text in rawText, or send the text directly with Content-Type: text/plain.",
             minimalExample: example,
             checkoutUrl: upgrade.checkoutUrl,
             wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
+            wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
           };
-          emitOps(ctx, request, {
-            app: OPS_APP,
-            kind: "friction",
-            route: pathname,
-            category: "verifier_fail",
-            rule: "MISSING_RAW_TEXT",
-            message: "Statement extractor called with empty rawText payload.",
-          });
           return jsonResponse(
             {
               ok: false,
-              error: `Missing rawText. ${repairHint.recommendedAction} Example: ${JSON.stringify(example)}`,
+              error: parsedExtract.ok ? `Missing rawText. ${repairHint.recommendedAction} Example: ${JSON.stringify(example)}` : parsedExtract.error,
               example,
               repairHint,
               proUpgrade: upgrade,
@@ -457,6 +434,7 @@ const router = {
           );
         }
 
+        const { rawText, defaultCurrency } = parsedExtract;
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const budget = await wsStub.checkAiBudget(workspaceId, 1500);
 
@@ -633,7 +611,7 @@ const router = {
         }
 
         if (statementLines.length === 0 && ledgerLines.length === 0) {
-          emitOps(ctx, request, {
+          if (hasReconciliationData(normalized)) emitOps(ctx, request, {
             app: OPS_APP,
             kind: "friction",
             route: pathname,

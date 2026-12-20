@@ -48,6 +48,24 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
   const sampleTsv = "Date\tReference\tAmount\n2026-03-31\tINV-2001\t450.00";
   const sampleText = "2026-03-31 INV-2001 450.00";
 
+  const rows = [{ reference: "INV-2001", amount: "450.00" }];
+  it.each([
+    { statement: JSON.stringify({ csv: sampleCsv }) }, { lines: rows }, { csv: sampleCsv }, { input: rows }, { data: sampleCsv },
+    { payload: rows }, { body: sampleCsv }, { input: { data: { lines: sampleCsv.split("\n") } } },
+    { statementCsv: { content: sampleCsv } }, { statementCsv: rows },
+    { statement: { data: { csv: sampleCsv } } },
+    { statementLines: rows, csv: sampleCsv },
+  ].map(payload => ({ payload })))("preserves statement cents for $payload", async ({ payload }) => {
+    const { status, json } = await postRest("/api/v1/reconcile", JSON.stringify(payload));
+    expect(status).toBe(200);
+    expect(json.result.balanceProof).toMatchObject({ statementClosingCents: 45000, ledgerClosingCents: 0 });
+  });
+
+  it("rejects wrapped rows without amounts", async () => {
+    const { status } = await postRest("/api/v1/reconcile", JSON.stringify({ input: [{ reference: "INV-1" }] }));
+    expect(status).toBe(400);
+  });
+
   it.each([
     {
       label: "double-stringified JSON body",
@@ -282,7 +300,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     expect(deepRes.json.ok).toBe(false);
   });
 
-  it("strictly rejects genuinely empty and unparseable payloads with PARSE_EMPTY_LINES telemetry", async () => {
+  it("reports PARSE_EMPTY_LINES only for supplied unparseable data", async () => {
     const events: OpsEventPayload[] = [];
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); } } as ExecutionContext;
@@ -307,7 +325,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
         expect(json.example).toBeDefined();
       }
       await Promise.all(pending);
-      expect(events.filter((e) => e.kind === "friction" && e.rule === "PARSE_EMPTY_LINES")).toHaveLength(2);
+      expect(events.filter((e) => e.kind === "friction" && e.rule === "PARSE_EMPTY_LINES")).toHaveLength(1);
     } finally {
       spy.mockRestore();
     }
@@ -316,6 +334,34 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
 
 describe("REST /api/v1/extract-statement parity and edge cases", () => {
   const sampleLine = "2026-03-31 INV-3001 750.00";
+
+  it.each(["rawText", "raw_text", "text", "statementText", "statement", "content", "body", "csv", "lines", "input", "data", "params", "args", "arguments"])(
+    "reads nested %s with outer currency and empty sibling", key => {
+      const body = { rawText: "", currency: "EUR", input: { data: { [key]: JSON.stringify([sampleLine]) } } };
+      expect(parseExtractStatementBody(JSON.stringify(body), "application/json"))
+        .toEqual({ ok: true, rawText: sampleLine, defaultCurrency: "EUR" });
+    }
+  );
+
+  it.each(["{}", "[]", '""', "null", '{"lines":"[]"}', '{"data":{"constructor":{"text":"x"}}}'])(
+    "rejects text/plain probe %s before workspace access", async body => {
+      const getByName = vi.fn();
+      const res = await worker.fetch(new Request("https://clearrecon.pistacks.com/api/v1/extract-statement", {
+        method: "POST", body, headers: { "Content-Type": "text/plain" },
+      }), createMinimalEnv({ RECON_WORKSPACE: { getByName } as any }), noopCtx);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({
+        repairHint: { rule: "MISSING_RAW_TEXT", minimalExample: { rawText: expect.any(String) },
+          wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead" },
+      });
+      expect(getByName).not.toHaveBeenCalled();
+    }
+  );
+
+  it("bounds UTF-8 bytes without Content-Length", async () => {
+    const { status } = await postRest("/api/v1/extract-statement", JSON.stringify({ text: "€".repeat(500000) }));
+    expect(status).toBe(413);
+  });
 
   it.each([
     {
