@@ -1,3 +1,4 @@
+import { sendPolarPaid } from "../opsTelemetry";
 import { DurableObject } from "cloudflare:workers";
 import {
   generateCopilotResponse,
@@ -84,14 +85,53 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     });
   }
 
-  // One atomic claim per order, independent of workspace mapping and entitlement changes.
-  async claimPaidOrder(key: string): Promise<boolean> {
-    return this.ctx.storage.sql.exec(
-      `INSERT INTO billing_events (event_id, provider, event_type, workspace_id, processed_at)
-       VALUES (?, 'polar', 'checkout_paid', 'telemetry', ?)
-       ON CONFLICT(event_id) DO NOTHING RETURNING event_id`,
-      key, new Date().toISOString()
+  // Only telemetry:polar uses this queue. A null due time is a delivered receipt.
+  async enqueuePaidOrder(key: string): Promise<boolean> {
+    const storage = this.ctx.storage;
+    storage.sql.exec(`CREATE TABLE IF NOT EXISTS paid_orders (
+      order_key TEXT PRIMARY KEY, due INTEGER, failures INTEGER NOT NULL DEFAULT 0
+    )`);
+    storage.sql.exec("CREATE INDEX IF NOT EXISTS paid_due ON paid_orders(due) WHERE due IS NOT NULL");
+    const now = Date.now();
+    const alarm = await storage.getAlarm();
+    // Schedule before persisting so a crash cannot strand a pending receipt.
+    const scheduling = alarm === null || alarm > now ? storage.setAlarm(now) : undefined;
+    // Honor receipts recorded by the previous Worker as well.
+    const inserted = storage.sql.exec(
+      `INSERT INTO paid_orders (order_key, due)
+       SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM billing_events WHERE event_id = ?)
+       ON CONFLICT(order_key) DO NOTHING RETURNING order_key`,
+      key, now, key
     ).toArray().length === 1;
+    await scheduling;
+    return inserted;
+  }
+
+  async alarm(): Promise<void> {
+    const storage = this.ctx.storage;
+    const pending = storage.sql.exec<{ order_key: string; failures: number }>(
+      "SELECT order_key, failures FROM paid_orders WHERE due <= ? ORDER BY due LIMIT 6",
+      Date.now()
+    ).toArray();
+
+    if (pending.length) {
+      // Arm recovery before outbound I/O, including for a restart during delivery.
+      await storage.setAlarm(Date.now() + 30_000);
+      await Promise.all(pending.map(async ({ order_key, failures }) => {
+        const status = await sendPolarPaid(order_key).catch(() => 0);
+        const sent = status >= 200 && status < 300;
+        const delay = Math.min(3600_000, 30_000 * 2 ** Math.min(failures, 7));
+        if (!sent) console.warn("checkout_paid delivery failed", { status, retryMs: delay });
+        storage.sql.exec(
+          "UPDATE paid_orders SET due = ?, failures = ? WHERE order_key = ?",
+          sent ? null : Date.now() + delay, sent ? 0 : failures + 1, order_key
+        );
+      }));
+    }
+    const next = storage.sql.exec<{ due: number }>(
+      "SELECT due FROM paid_orders WHERE due IS NOT NULL ORDER BY due LIMIT 1"
+    ).toArray()[0];
+    if (next) await storage.setAlarm(next.due);
   }
 
   async getPolarState() {

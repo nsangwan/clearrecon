@@ -1,7 +1,7 @@
 /**
  * Constant-time Web Crypto HMAC-SHA256 verification for Polar.sh & Dodo Payments webhooks.
  * Supports both Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>`)
- * and hex-encoded HMAC-SHA256 headers (`x-polar-signature` / `x-dodo-signature`).
+ * and legacy hex-encoded HMAC-SHA256 headers for Dodo only.
  */
 
 function hexToBytes(hex: string): Uint8Array {
@@ -116,9 +116,9 @@ export async function verifyWebhookHmac(options: {
 
   // Path 1: Standard Webhooks (used by Polar.sh and Dodo Payments)
   if (webhookId && webhookTimestamp && stdSigHeader) {
-    const tsNum = Number.parseInt(webhookTimestamp, 10);
+    const tsNum = Number(webhookTimestamp);
     const nowSec = options.nowEpochSeconds ?? Math.floor(Date.now() / 1000);
-    if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > 300) {
+    if (!/^\d+$/.test(webhookTimestamp) || !Number.isSafeInteger(tsNum) || Math.abs(nowSec - tsNum) > 300) {
       return {
         valid: false,
         eventId: webhookId,
@@ -128,20 +128,21 @@ export async function verifyWebhookHmac(options: {
 
     const signedContent = `${webhookId}.${webhookTimestamp}.${rawBody}`;
     const secretBytes = decodeStandardWebhookSecret(secret);
+    if (!secretBytes.length) return { valid: false, eventId: webhookId, reason: "Empty webhook key." };
     const expectedBytes = await computeHmacSha256(secretBytes, signedContent);
     const expectedB64 = bytesToBase64(expectedBytes);
 
     // Also try UTF-8 raw secret bytes in case a non-base64 whsec_ string was provided
     const rawUtf8Bytes = await computeHmacSha256(
-      new TextEncoder().encode(secret.trim()),
+      new TextEncoder().encode(secret),
       signedContent
     );
     const expectedRawB64 = bytesToBase64(rawUtf8Bytes);
 
     const candidates = stdSigHeader
-      .split(/\s+/)
+      .split(/,(?=\s*v\d+,)|\s+/)
       .map((part) => part.trim())
-      .filter((part) => part.startsWith("v1,"))
+      .filter((part) => /^v1,[A-Za-z0-9+/]{43}=$/.test(part))
       .map((part) => part.slice(3));
 
     for (const candidate of candidates) {
@@ -155,7 +156,10 @@ export async function verifyWebhookHmac(options: {
     return { valid: false, eventId: webhookId, reason: "Invalid Standard Webhooks HMAC signature." };
   }
 
-  // Path 2: Direct hex HMAC header (`x-polar-signature` or `x-dodo-signature`)
+  // Body-only signatures cannot enforce Polar's replay window.
+  if (options.provider === "polar") {
+    return { valid: false, eventId: "", reason: "Missing Standard Webhooks headers." };
+  }
   const directHexHeader =
     headers.get(`x-${options.provider}-signature`) || headers.get("x-webhook-signature") || "";
   if (directHexHeader) {

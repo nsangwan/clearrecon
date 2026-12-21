@@ -14,12 +14,18 @@ const summary = "summarize_discrepancies";
 const rows = (reference: string) => ({ statementLines: [{ reference, amount: "42.17" }] });
 
 function fixture() {
+  const storage = {
+    sql: createNodeSqliteStorage(),
+    scheduled: null as number | null,
+    async getAlarm() { return this.scheduled; },
+    async setAlarm(time: number) { this.scheduled = time; },
+  };
   const objects = new Map<string, ReconWorkspaceDO>();
   const env = {
     POLAR_CHECKOUT_URL: checkout, POLAR_WEBHOOK_SECRET: secret,
     RECON_WORKSPACE: { getByName(name: string) {
       if (!objects.has(name)) objects.set(name, new ReconWorkspaceDO({
-        storage: { sql: createNodeSqliteStorage() },
+        storage: name === "telemetry:polar" ? storage : { sql: createNodeSqliteStorage() },
         blockConcurrencyWhile: (run: () => Promise<void>) => run(),
       } as unknown as DurableObjectState, env));
       return objects.get(name)!;
@@ -40,10 +46,20 @@ function fixture() {
       data: { product_id: POLAR_PRODUCT_ID, customer_id: "c1", ...data } });
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = await computeHmacSha256(new TextEncoder().encode(secret), id + "." + timestamp + "." + body);
-    return (await send(hook, body, { "x-ops-telemetry-test": telemetry ? "1" : "0", "user-agent": "PolarBot", "webhook-id": id, "webhook-timestamp": timestamp,
-      "webhook-signature": "v1," + btoa(String.fromCharCode(...signature)) })).json();
+    const response = await send(hook, body, { "x-ops-telemetry-test": telemetry ? "1" : "0", "user-agent": "PolarBot synthetic", "webhook-id": id, "webhook-timestamp": timestamp,
+      "webhook-signature": "v1," + btoa(String.fromCharCode(...signature)) });
+    expect(response.status).toBe(200);
+    return response.json();
   }
-  return { objects, send, rpc, event };
+  async function fireAlarm() {
+    expect(storage.scheduled).not.toBeNull();
+    if (vi.isFakeTimers()) vi.setSystemTime(Math.max(Date.now(), storage.scheduled!));
+    storage.scheduled = null;
+    objects.delete("telemetry:polar");
+    env.RECON_WORKSPACE.getByName("telemetry:polar");
+    await objects.get("telemetry:polar")!.alarm();
+  }
+  return { objects, send, rpc, event, fireAlarm, storage };
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -174,16 +190,76 @@ it("bounds legacy Polar upgrades from the stored payment date on restart", async
 });
 
 it("reports a verified Polar order once across retries without workspace or customer metadata", async () => {
-  const { event } = fixture();
+  const { event, fireAlarm } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
-  await event("order.paid", { id: "order1", customer_id: null });
+  await Promise.all(["a", "b"].map(id => event("order.paid", { id: "order1", customer_id: null }, 0, id)));
+  await fireAlarm();
   for (const id of ["first", "first", "second"]) {
     await event("order.paid", { id: "order1", customer_id: null }, 0, id, true);
   }
   await event("order.paid", { id: "order2", product_id: "other" }, 0, "third", true);
+  await fireAlarm();
   expect(spy).toHaveBeenCalledTimes(1);
   const [url, options] = spy.mock.calls[0];
-  expect(url).toBe("https://ops.pistacks.com/v1/ingest");
+  expect(url).toBe("https://ops.pistacks.com/v1/event");
+  expect(options?.redirect).toBe("manual");
   expect(new Headers(options?.headers).get("user-agent")).toBe("ClearRecon-Billing/1.0");
-  expect(JSON.parse(String(options?.body))).toMatchObject({ app: "clearrecon", stage: "checkout_paid" });
+  expect(JSON.parse(String(options?.body))).toMatchObject({ app: "clearrecon", kind: "funnel", stage: "checkout_paid", isBot: false });
+});
+
+it("retries Ops across restarts without losing a product-scoped purchase lacking billing_reason", async () => {
+  vi.useFakeTimers();
+  const { event, rpc, fireAlarm, objects, storage } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch")
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValue(new Response(null, { status: 202 }));
+  const order = { id: "purchase", product_id: undefined, product: { id: POLAR_PRODUCT_ID },
+    metadata: { workspace_id: "ws_test" } };
+  expect(await event("order.unknown", order)).toMatchObject({ ignored: "unhandled_event" });
+  expect(await event("order.paid", { ...order, product_id: "other" })).toMatchObject({ ignored: "other_product" });
+  expect(objects.size).toBe(0);
+  expect(await event("order.paid", order)).toMatchObject({ entitlement: { plan: "PRO" } });
+  await fireAlarm();
+  expect(storage.scheduled).toBe(Date.now() + 30_000);
+  expect((await rpc(rows("A"))).result._meta.entitlement.plan).toBe("PRO");
+  await fireAlarm();
+  expect(storage.scheduled).toBe(Date.now() + 60_000);
+  await fireAlarm();
+  await fireAlarm();
+  expect(spy).toHaveBeenCalledTimes(3);
+  const keys = spy.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys[0]).toMatch(/^[a-f0-9]{64}$/);
+  expect(new Set(keys).size).toBe(1);
+});
+
+it("enforces integer Standard Webhooks timestamps and the inclusive replay window", async () => {
+  vi.useFakeTimers();
+  const { send } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const body = "{}";
+  for (const timestamp of [String(now - 300), String(now + 300), String(now - 301),
+    String(now + 301), now + "junk", now + ".0", "NaN", "9".repeat(400)]) {
+    const signature = await computeHmacSha256(new TextEncoder().encode(secret), "id." + timestamp + "." + body);
+    const response = await send(hook, body, { "webhook-id": "id", "webhook-timestamp": timestamp,
+      "webhook-signature": "v1,bad, v1," + btoa(String.fromCharCode(...signature)) });
+    expect(response.status).toBe([String(now - 300), String(now + 300)].includes(timestamp) ? 200 : 401);
+  }
+  const hex = Buffer.from(await computeHmacSha256(new TextEncoder().encode(secret), body)).toString("hex");
+  expect((await send(hook, body, { "x-polar-signature": hex })).status).toBe(401);
+});
+
+it("honors pre-deployment receipts and drains distinct orders beyond one alarm batch", async () => {
+  vi.useFakeTimers();
+  const { event, fireAlarm, storage } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 202 }));
+  const store = new (await import("../src/do/workspaceStore")).WorkspaceStore(storage.sql);
+  store.initSchema();
+  storage.sql.exec("INSERT INTO billing_events VALUES ('order:old','polar','checkout_paid','telemetry','2026-01-01')");
+  await event("order.paid", { id: "old" });
+  for (let i = 0; i < 7; i++) await event("order.paid", { id: String(i) });
+  await fireAlarm();
+  expect(spy).toHaveBeenCalledTimes(6);
+  await fireAlarm();
+  expect(spy).toHaveBeenCalledTimes(7);
 });

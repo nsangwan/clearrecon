@@ -58,6 +58,7 @@ function createMockWorkerEnv(overrides?: Record<string, string>) {
     getByName(name: string) {
       const store = getStore(name);
       return {
+        enqueuePaidOrder: vi.fn(),
         consumeStatement: store.checkAndRecordStatementUsage.bind(store),
         getPolarState: store.getPolarState.bind(store),
         async getStatus(workspaceId: string) {
@@ -518,7 +519,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
         headers: {
           "webhook-id": "msg_test",
           "webhook-timestamp": timestamp,
-          "webhook-signature": "v1," + bytesToBase64(signature),
+          "webhook-signature": "v1,invalid v2,ignored v1," + bytesToBase64(signature),
         },
       }), env, ctx
     );

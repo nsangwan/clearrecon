@@ -236,6 +236,26 @@ export function shouldSkipOpsFetch(request?: Request): boolean {
   return false;
 }
 
+// Signed Polar receipts are server events. Never forward client headers or apply traffic filters.
+export async function sendPolarPaid(orderKey: string): Promise<number> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(OPS_APP + ":polar:" + orderKey));
+  const idempotencyKey = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  const response = await fetch("https://ops.pistacks.com/v1/event", {
+    method: "POST",
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+    headers: {
+      "Content-Type": "application/json", "User-Agent": "ClearRecon-Billing/1.0",
+      "Idempotency-Key": idempotencyKey,
+    },
+    body: JSON.stringify({
+      app: OPS_APP, kind: "funnel", stage: "checkout_paid", route: "/api/webhooks/polar",
+      context: "polar:order.paid", isBot: false,
+    }),
+  });
+  return response.status;
+}
+
 export async function reportOps(event: OpsEventPayload, request?: Request): Promise<void> {
   if (shouldSkipOpsFetch(request)) return;
   try {

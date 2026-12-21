@@ -60,7 +60,7 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { OPS_APP, emitOps, emitRun, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
+import { OPS_APP, emitOps, emitRun, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
@@ -981,7 +981,7 @@ const router = {
         const secret = getOptionalSecret(env, secretName);
 
         const rawBody = await readBoundedText(request, provider === "polar" ? 256 * 1024 : 256_000);
-        if (provider === "polar" && !["webhook-signature", "svix-signature", "x-polar-signature", "x-webhook-signature"]
+        if (provider === "polar" && !["webhook-signature", "svix-signature"]
           .some(name => request.headers.get(name))) {
           return jsonResponse({ ok: false, error: "Missing webhook signature." }, 401);
         }
@@ -1051,13 +1051,11 @@ const router = {
             });
           }
           if (eventType === "order.paid" && data.paid !== false &&
-              (data.status == null || data.status === "paid") && !shouldSkipOpsFetch(request)) {
+              (data.status == null || data.status === "paid")) {
             const key = typeof data.id === "string" && data.id
               ? "order:" + data.id : "event:" + verification.eventId;
             const receipts = env.RECON_WORKSPACE.getByName("telemetry:polar");
-            if (await receipts.claimPaidOrder(key)) {
-              report({ app: OPS_APP, kind: "funnel", stage: "checkout_paid", route: pathname, context: "polar:order.paid" });
-            }
+            await receipts.enqueuePaidOrder(key);
           }
           if (!applied) return jsonResponse({ ok: true, mode: "license_key_activation" });
         } else {
