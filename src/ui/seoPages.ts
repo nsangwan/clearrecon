@@ -1,5 +1,5 @@
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
-import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl } from "../distribution";
+import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL } from "../distribution";
 import {
   DEMO_QBO_LEDGER_CSV,
   DEMO_STATEMENT_CSV,
@@ -402,6 +402,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
       </a>
     </section>
 
+    ${opts.path === "/pricing" ? `<article class="doc-card">${wiseInvoiceOffer}</article>` : ""}
     ${faqHtml}
   </main>
   <footer>
@@ -420,23 +421,6 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
     </nav>
   </footer>
   ${opts.inlineScript ? `<script type="module">${opts.inlineScript}</script>` : ""}
-  <script>
-    document.addEventListener("click", function (event) {
-      var target = event.target && event.target.closest ? event.target.closest('a[href^="https://buy.polar.sh/"], [data-upgrade-cta]') : null;
-      if (!target || target.closest("#result-pro")) return;
-      var payload = {
-        action: "upgrade_click",
-        tier: target.getAttribute("data-upgrade-tier") || "pro",
-        source: target.getAttribute("data-upgrade-cta") || (location.pathname === "/pricing" ? "pricing-cta" : "seo-cta")
-      };
-      fetch("/api/v1/intent", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        keepalive: true
-      }).catch(function () {});
-    });
-  </script>
   <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
 </body>
 </html>`;
@@ -494,7 +478,7 @@ function buildSampleRunnerScript(buttonId: string, outputId: string, ledgerCsv: 
 }
 
 export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = getPolarCheckoutUrl(env, publicBaseUrl);
+  const polarUrl = CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -582,7 +566,7 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
 }
 
 export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = getPolarCheckoutUrl(env, publicBaseUrl);
+  const polarUrl = CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -662,7 +646,7 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
 }
 
 export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = getPolarCheckoutUrl(env, publicBaseUrl);
+  const polarUrl = CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -742,7 +726,7 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
 }
 
 export function renderGoogleSheetsAddonSeoPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = getPolarCheckoutUrl(env, publicBaseUrl);
+  const polarUrl = CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -823,8 +807,22 @@ export function renderGoogleSheetsAddonSeoPage(env: Env, publicBaseUrl: string):
   });
 }
 
+const wiseInvoiceOffer = `<h2>Request a Wise B2B invoice</h2>
+  <p>For ClearRecon Pro ($49/month), email your company name, billing email and preferred currency (USD, EUR, GBP or CAD).</p>
+  <a class="cta-btn cta-primary" href="mailto:nitin@pistacks.com?subject=ClearRecon%20Pro%20Wise%20invoice">Request invoice by email</a>`;
+
+export function renderInvoiceFallback(): string {
+  return `<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ClearRecon Pro · Wise B2B invoice</title>
+    <style>body{margin:8vh auto;padding:1.5rem;max-width:32rem;color:#102e40;font:1rem/1.6 system-ui}
+    a{color:#056354}.cta-btn{display:inline-block;padding:.75rem 1rem;background:#056354;color:white;border-radius:.5rem}</style>
+    <main><h1>ClearRecon Pro</h1><p>Card checkout is temporarily unavailable.</p>
+    ${wiseInvoiceOffer}<p><a href="/">Return to ClearRecon</a></p></main></html>`;
+}
+
 export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = getPolarCheckoutUrl(env, publicBaseUrl);
+  const polarUrl = CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">

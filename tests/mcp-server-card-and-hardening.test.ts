@@ -5,6 +5,7 @@ import worker from "../src/index";
 import { handleClearReconMcpPost } from "../src/mcp/server";
 import type { OpsEventPayload } from "../src/opsTelemetry";
 
+const TRACKED = "https://clearrecon.pistacks.com/checkout/pro";
 const POLAR_LIVE_TEST_URL = "https://buy.polar.sh/polar_cl_0eh5MwZZx9fTGsSoGMgkKQVzDTNADz4HV7czv0lcTgz";
 
 function createTestEnv(polarCheckoutUrl: string = POLAR_LIVE_TEST_URL): Env {
@@ -78,7 +79,7 @@ describe("GET & HEAD /.well-known/mcp/server-card.json", () => {
     });
     expect(card.pricing).toMatchObject({
       proPlan: "ClearRecon Pro ($49/mo)",
-      checkoutUrl: POLAR_LIVE_TEST_URL,
+      checkoutUrl: TRACKED,
       pricingUrl: "https://clearrecon.pistacks.com/pricing",
       wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
       wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead",
@@ -100,7 +101,7 @@ describe("GET & HEAD /.well-known/mcp/server-card.json", () => {
     expect(await headRes.text()).toBe("");
   });
 
-  it("falls back to canonical pricing URL when POLAR_CHECKOUT_URL is invalid", async () => {
+  it("keeps the tracked fallback URL when POLAR_CHECKOUT_URL is invalid", async () => {
     const env = createTestEnv("https://evil.example.com/fake");
     const res = await worker.fetch(
       new Request("https://clearrecon.pistacks.com/.well-known/mcp/server-card.json"),
@@ -108,7 +109,7 @@ describe("GET & HEAD /.well-known/mcp/server-card.json", () => {
       noopCtx
     );
     const card = (await res.json()) as any;
-    expect(card.pricing.checkoutUrl).toBe("https://clearrecon.pistacks.com/pricing#upgrade-pro");
+    expect(card.pricing.checkoutUrl).toBe(TRACKED);
   });
 });
 
@@ -120,7 +121,7 @@ describe("GET /llms.txt discovery & pricing links", () => {
     const text = await res.text();
     expect(text).toContain("https://clearrecon.pistacks.com/mcp");
     expect(text).toContain("https://clearrecon.pistacks.com/.well-known/mcp/server-card.json");
-    expect(text).toContain(POLAR_LIVE_TEST_URL);
+    expect(text).toContain(TRACKED);
     expect(text).toContain("https://clearrecon.pistacks.com/pricing#upgrade-pro");
     expect(text).toContain("https://clearrecon.pistacks.com/api/v1/lead");
   });
@@ -150,7 +151,7 @@ describe("MCP tools/list examples, Polar upgrade URLs, and prototype-safe normal
       });
       expect(callRes.body.error).toBeUndefined();
       expect(callRes.body.result.isError).toBe(false);
-      expect(callRes.body.result.structuredContent.proUpgrade.checkoutUrl).toBe(POLAR_LIVE_TEST_URL);
+      expect(callRes.body.result.structuredContent.proUpgrade.checkoutUrl).toBe(TRACKED);
     }
   });
 
@@ -162,11 +163,11 @@ describe("MCP tools/list examples, Polar upgrade URLs, and prototype-safe normal
       params: { name: "reconcile_vendor_statement", arguments: {} },
     });
     expect(res.body.error.code).toBe(-32602);
-    expect(res.body.error.message).toContain(POLAR_LIVE_TEST_URL);
-    expect(res.body.error.data.proUpgrade.checkoutUrl).toBe(POLAR_LIVE_TEST_URL);
+    expect(res.body.error.message).toContain(TRACKED);
+    expect(res.body.error.data.proUpgrade.checkoutUrl).toBe(TRACKED);
     expect(res.body.error.data.repairHint).toMatchObject({
       rule: "MCP_PARSE_EMPTY_LINES",
-      checkoutUrl: POLAR_LIVE_TEST_URL,
+      checkoutUrl: TRACKED,
       wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
     });
     const exampleFromMsg = JSON.parse(res.body.error.message.split("\n").at(-1));

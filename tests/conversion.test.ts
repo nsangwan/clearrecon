@@ -59,7 +59,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
   });
 
   describe("GET /api/v1/config", () => {
-    it("returns validated buy.polar.sh checkout URL and supported billing currencies", async () => {
+    it("returns tracked checkout URL and supported billing currencies", async () => {
       const { env, ctx } = createConversionEnv();
       const res = await worker.fetch(
         new Request("https://clearrecon.pistacks.com/api/v1/config"),
@@ -77,7 +77,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(data).toEqual({
         ok: true,
         checkout: {
-          pro: "https://buy.polar.sh/polar_cl_0eh5MwZZx9fTGsSoGMgkKQVzDTNADz4HV7czv0lcTgz",
+          pro: "https://clearrecon.pistacks.com/checkout/pro",
         },
         currencies: [...BILLING_CURRENCIES],
         billing: {
@@ -97,7 +97,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       "https://buy.polar.sh:8443/polar_cl_port",
       "not-a-url",
       "",
-    ])("rejects invalid POLAR_CHECKOUT_URL %j and returns checkout.pro = null", async (badUrl) => {
+    ])("rejects invalid POLAR_CHECKOUT_URL %j and serves the Wise fallback", async (badUrl) => {
       expect(validatePolarCheckoutUrl(badUrl)).toBeNull();
       const { env, ctx } = createConversionEnv({ POLAR_CHECKOUT_URL: badUrl });
       const res = await worker.fetch(
@@ -107,7 +107,13 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       );
       expect(res.status).toBe(200);
       const data = await res.json<{ checkout: { pro: string | null } }>();
-      expect(data.checkout.pro).toBeNull();
+      expect(data.checkout.pro).toBe("https://clearrecon.pistacks.com/checkout/pro");
+      const html = await worker.fetch(new Request(data.checkout.pro!), env, ctx);
+      expect(html.status).toBe(200);
+      expect(await html.text()).toContain("Request a Wise B2B invoice");
+      const json = await worker.fetch(new Request(data.checkout.pro!, { headers: { Accept: "application/json" } }), env, ctx);
+      expect(json.status).toBe(503);
+      expect(await json.json()).toMatchObject({ upgrade: { wiseB2bInvoiceUrl: expect.stringContaining("/pricing#upgrade-pro") } });
     });
 
     it("rejects non-GET methods with 405", async () => {
@@ -425,12 +431,12 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(html).toContain("/api/v1/config");
     });
 
-    it("wires /pricing upgrade CTAs to /api/v1/intent", async () => {
+    it("uses tracked pricing links without a second intent", async () => {
       const { env, ctx } = createConversionEnv();
       const res = await worker.fetch(new Request("https://clearrecon.pistacks.com/pricing"), env, ctx);
       expect(res.status).toBe(200);
       const html = await res.text();
-      expect(html).toContain("/api/v1/intent");
+      expect(html).not.toContain("/api/v1/intent");
       expect(html).toContain('data-upgrade-cta="seo-pro-banner"');
     });
   });

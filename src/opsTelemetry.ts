@@ -242,9 +242,10 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    const ua = request?.headers.get("user-agent");
+    const ua = event.kind === "funnel" && event.stage === "checkout_paid"
+      ? "ClearRecon-Billing/1.0" : request?.headers.get("user-agent");
     if (ua) headers["User-Agent"] = ua;
-    const ref = request?.headers.get("referer");
+    const ref = event.kind === "funnel" && event.stage === "checkout_paid" ? null : request?.headers.get("referer");
     if (ref) headers["Referer"] = ref;
 
     const opsTask = fetch(OPS_INGEST_URL, {

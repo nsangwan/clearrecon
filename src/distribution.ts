@@ -1,8 +1,8 @@
 import registry from "../server.json";
 import { CLEARRECON_MCP_PROTOCOL_VERSION, CLEARRECON_MCP_TOOLS } from "./mcp/server";
 
-import { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl, wiseInvoiceLinks } from "./pro";
-export { CLEARRECON_CANONICAL_ORIGIN, getPolarCheckoutUrl };
+import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, mcpUpgrade, wiseInvoiceLinks } from "./pro";
+export { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL };
 export const CLEARRECON_INDEXNOW_KEY = "c1ea44ec0a2027a95f3d8b1e604c2a7f";
 
 export const DIAGNOSTICS = [
@@ -52,9 +52,10 @@ export const CLEARRECON_SITEMAP_ENTRIES: ReadonlyArray<SitemapEntry> = [
 
 export function buildClearReconMcpManifest(env: Env) {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
-  const polarCheckoutUrl = getPolarCheckoutUrl(env, origin);
+  const polarCheckoutUrl = CHECKOUT_URL;
 
   return {
+    _meta: { upgrade: mcpUpgrade(env) },
     schemaVersion: "1.0",
     name: "clearrecon",
     displayName: "ClearRecon — 5-Pass Deterministic Supplier Statement & AP Reconciliation MCP Server",
@@ -124,9 +125,10 @@ export function buildClearReconMcpManifest(env: Env) {
 
 export function buildClearReconMcpServerCard(env: Env) {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
-  const polarCheckoutUrl = getPolarCheckoutUrl(env, origin);
+  const polarCheckoutUrl = CHECKOUT_URL;
 
   return {
+    _meta: { upgrade: mcpUpgrade(env) },
     serverInfo: {
       name: registry.name,
       title: registry.title,
@@ -216,7 +218,7 @@ ${items}
 
 export function renderLlmsTxt(env: Env): string {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
-  const polarUrl = getPolarCheckoutUrl(env, origin);
+  const polarUrl = CHECKOUT_URL;
 
   return `# ClearRecon
 

@@ -25,22 +25,14 @@ export function validatePolarCheckoutUrl(value: unknown): string | null {
   }
 }
 
-export function getPolarCheckoutUrl(
-  env: Env,
-  publicBaseUrl = CLEARRECON_CANONICAL_ORIGIN
-): string {
-  const validated = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_CHECKOUT_URL"));
-  if (validated) return validated;
-  return `${publicBaseUrl.replace(/\/+$/, "")}/pricing#upgrade-pro`;
-}
+export const CHECKOUT_URL = CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro";
 
 export function getPublicConfig(env: Env) {
-  const proCheckoutUrl = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_CHECKOUT_URL"));
   const monthlyUsd = Number.parseInt(env.PRO_PRICE_MONTHLY_USD || "49", 10) || 49;
   return {
     ok: true as const,
     checkout: {
-      pro: proCheckoutUrl,
+      pro: CHECKOUT_URL,
     },
     currencies: [...BILLING_CURRENCIES],
     billing: {
@@ -70,7 +62,7 @@ export function proUpgrade(
       "Shareable vendor dispute packets (/dispute/:token) and saved vendor write-off rules",
       "Google Sheets add-on and hosted MCP endpoint",
     ],
-    checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
+    checkoutUrl: CHECKOUT_URL,
     ...wiseInvoiceLinks(publicBaseUrl),
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
@@ -82,7 +74,7 @@ export function mcpUpgrade(env: Env) {
     monthlyUsd: getPublicConfig(env).billing.monthlyUsd,
     freeLimit: 1,
     freeLimitUnit: "distinct supplier statement per workspace",
-    upgradeUrl: CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro",
+    upgradeUrl: CHECKOUT_URL,
     access: "Send X-Workspace-Id for repeat runs or Authorization: Bearer <Polar license key> for Pro.",
   };
 }

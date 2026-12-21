@@ -1,6 +1,6 @@
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
 import { POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, checkLicense, polarState } from "./polar";
-import { getPolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
+import { CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
@@ -45,6 +45,7 @@ import { handleClearReconMcpGetInfo, handleClearReconMcpPost } from "./mcp/serve
 import { renderDisputePacketHtml } from "./ui/disputePage";
 import {
   renderClearReconPricingPage,
+  renderInvoiceFallback,
   renderGoogleSheetsAddonSeoPage,
   renderQuickBooksReconciliationPage,
   renderTallyReconciliationPage,
@@ -59,7 +60,7 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { OPS_APP, emitOps, emitRun, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
+import { OPS_APP, emitOps, emitRun, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
@@ -76,16 +77,6 @@ function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string,
       "Content-Type": "application/json; charset=utf-8",
       ...CORS_HEADERS,
       ...(extraHeaders ?? {}),
-    },
-  });
-}
-
-function htmlResponse(html: string, status = 200): Response {
-  return new Response(html, {
-    status,
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
     },
   });
 }
@@ -177,6 +168,15 @@ const router = {
   async dispatch(request: Request, env: Env, ctx: ExecutionContext, method: string): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+    function htmlResponse(html: string): Response {
+      // The production beacon rejects localhost origins during CORS preflight.
+      if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        html = html.replace('<script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>', "");
+      }
+      return new Response(html, {
+        headers: { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+      });
+    }
 
     if (pathname === "/api/webhooks/polar" && method !== "POST" && method !== "OPTIONS") {
       return jsonResponse({ ok: false, error: "Use POST." }, 405, { Allow: "POST" });
@@ -220,10 +220,17 @@ const router = {
       // =====================================================================
       if (/^\/(api\/)?checkout(?:\/(?:pro|monthly|pro-monthly|polar))?\/?$/.test(pathname)) {
         if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
-        const location = getPublicConfig(env).checkout.pro;
-        if (!location) return jsonResponse({ error: "Checkout unavailable." }, 503);
+        const location = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_CHECKOUT_URL"));
         if (request.method === "GET" && !/prefetch/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) {
           report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pro", context: "pro" });
+        }
+        if (!location) {
+          const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
+            ? jsonResponse({ error: "Checkout unavailable.", upgrade: proUpgrade(env) }, 503)
+            : htmlResponse(renderInvoiceFallback());
+          response.headers.set("Cache-Control", "no-store");
+          response.headers.set("Vary", "Accept");
+          return response;
         }
         return new Response(null, { status: 307, headers: { Location: location, "Cache-Control": "no-store" } });
       }
@@ -274,7 +281,7 @@ const router = {
       }
       if (pathname === "/mcp") {
         if (method === "GET") {
-          return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl));
+          return jsonResponse(handleClearReconMcpGetInfo(publicBaseUrl, env));
         }
         if (method === "POST") {
           const mcpOut = await handleClearReconMcpPost(request, env, report, async (input, isDemo) => {
@@ -422,7 +429,8 @@ const router = {
             {
               ok: false,
               error: "Invalid or expired ClearRecon Pro license key.",
-              checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
+              upgrade: proUpgrade(env),
+              checkoutUrl: CHECKOUT_URL,
             },
             402
           );
@@ -436,7 +444,7 @@ const router = {
           eventType: "license_key.granted",
           workspaceId,
         });
-        if (activated.entitlement.plan !== "PRO") return jsonResponse({ ok: false }, 402);
+        if (activated.entitlement.plan !== "PRO") return jsonResponse({ ok: false, checkoutUrl: CHECKOUT_URL, upgrade: proUpgrade(env) }, 402);
         return jsonResponse({ ok: true, workspaceId, plan: "pro" });
       }
 
@@ -712,7 +720,7 @@ const router = {
               code: rpcRes.code,
               message: rpcRes.message,
               entitlement: rpcRes.entitlement,
-              checkoutUrl: getPolarCheckoutUrl(env, publicBaseUrl),
+              checkoutUrl: CHECKOUT_URL,
               upgrade: proUpgrade(env, publicBaseUrl),
             },
             402
@@ -1042,6 +1050,15 @@ const router = {
               ...event, polar, workspaceId: target,
             });
           }
+          if (eventType === "order.paid" && data.paid !== false &&
+              (data.status == null || data.status === "paid") && !shouldSkipOpsFetch(request)) {
+            const key = typeof data.id === "string" && data.id
+              ? "order:" + data.id : "event:" + verification.eventId;
+            const receipts = env.RECON_WORKSPACE.getByName("telemetry:polar");
+            if (await receipts.claimPaidOrder(key)) {
+              report({ app: OPS_APP, kind: "funnel", stage: "checkout_paid", route: pathname, context: "polar:order.paid" });
+            }
+          }
           if (!applied) return jsonResponse({ ok: true, mode: "license_key_activation" });
         } else {
           if (!target) return jsonResponse({ ok: false, error: "Missing workspace_id." }, 400);
@@ -1050,7 +1067,7 @@ const router = {
           });
         }
 
-        if (!applied.duplicate && applied.entitlement.plan === "PRO" && (provider !== "polar" || eventType === "order.paid")) {
+        if (!applied.duplicate && applied.entitlement.plan === "PRO" && provider === "dodo") {
           emitOps(ctx, request, {
             app: OPS_APP,
             kind: "funnel",

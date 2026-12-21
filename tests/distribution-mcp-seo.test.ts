@@ -100,7 +100,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain(`rel="canonical" href="${url}"`);
-    expect(html).toContain(`href="${checkout}" data-upgrade-cta="post-recon-result"`);
+    expect(html).toContain(`href="${CLEARRECON_CANONICAL_ORIGIN}/checkout/pro" data-upgrade-cta="post-recon-result"`);
     expect(html).toContain('id="result-pro" hidden');
     expect(html).toContain("75,000 monthly Workers AI");
     const boot = JSON.parse(html.match(/id="clearrecon-bootstrap" type="application\/json">(.*?)<\/script>/)![1]);
@@ -111,8 +111,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(await llms.text()).toContain(url);
   });
 
-  it("sends a single post-run upgrade intent to /api/v1/intent and stops propagation", async () => {
-    const stopPropagation = vi.fn();
+  it("leaves checkout tracking to the redirect", async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
     const addEventListener = vi.fn();
     const panel = {
@@ -128,22 +127,8 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       location: { pathname: "/" },
       fetch,
     });
-    expect(addEventListener).toHaveBeenCalledTimes(1);
-    addEventListener.mock.calls[0][1]({
-      stopPropagation,
-      currentTarget: { dataset: { upgradeCta: "post-recon-result", upgradeTier: "pro" } },
-    });
-    expect(stopPropagation).toHaveBeenCalledOnce();
-    const intentCall = fetch.mock.calls.find(([url]) => url === "/api/v1/intent");
-    expect(intentCall).toBeDefined();
-    const [, init] = intentCall!;
-    expect(init.method).toBe("POST");
-    expect(init.keepalive).toBe(true);
-    expect(JSON.parse(init.body)).toMatchObject({
-      action: "upgrade_click",
-      tier: "pro",
-      source: "post-recon-result",
-    });
+    expect(addEventListener).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("blocks blank extraction and blank or header-only reconciliation before fetch", async () => {
@@ -212,7 +197,8 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       expect(html).toContain('property="og:title"');
       expect(html).toContain(r.presetHref);
       expect(html).toContain(r.keyword);
-      expect(html).toContain(polarUrl);
+      expect(html).not.toContain(polarUrl);
+      expect(html).toContain(CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro");
 
       const ld = extractJsonLd(html);
       const types = ld["@graph"].map((n: any) => n["@type"]);
@@ -252,7 +238,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       expect(manifest.publisher.name).toBe("PiStack");
       expect(manifest.transport.type).toBe("streamable-http");
       expect(manifest.transport.url).toBe("https://clearrecon.pistacks.com/mcp");
-      expect(manifest.authentication.proTier.checkoutUrl).toBe(polarUrl);
+      expect(manifest.authentication.proTier.checkoutUrl).toBe(CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro");
       expect(manifest.tools.map((t: any) => t.name)).toEqual([
         "reconcile_vendor_statement",
         "summarize_discrepancies",
@@ -387,7 +373,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       expect(JSON.parse(rpc.result.content[0].text)).toEqual(recon);
       expect(recon.proUpgrade).toMatchObject({
         plan: "ClearRecon Pro ($49/mo)",
-        checkoutUrl: "https://buy.polar.sh/polar_cl_clearrecon_test",
+        checkoutUrl: CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro",
         mcpEndpoint: "https://clearrecon.pistacks.com/mcp",
         deliverables: expect.arrayContaining([expect.stringContaining("75,000")]),
       });
@@ -432,7 +418,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(sumJson.result.isError).toBe(false);
     const summary = sumJson.result.structuredContent;
     expect(JSON.parse(sumJson.result.content[0].text)).toEqual(summary);
-    expect(summary.proUpgrade.checkoutUrl).toBe("https://buy.polar.sh/polar_cl_clearrecon_test");
+    expect(summary.proUpgrade.checkoutUrl).toBe(CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro");
     expect(summary.isPennyExact).toBe(true);
     expect(summary.actionBuckets.missingInvoicesToRequestPdf).toHaveLength(2);
     expect(summary.actionBuckets.duplicateChargesToReject).toHaveLength(1);

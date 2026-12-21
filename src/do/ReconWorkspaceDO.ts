@@ -84,6 +84,16 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     });
   }
 
+  // One atomic claim per order, independent of workspace mapping and entitlement changes.
+  async claimPaidOrder(key: string): Promise<boolean> {
+    return this.ctx.storage.sql.exec(
+      `INSERT INTO billing_events (event_id, provider, event_type, workspace_id, processed_at)
+       VALUES (?, 'polar', 'checkout_paid', 'telemetry', ?)
+       ON CONFLICT(event_id) DO NOTHING RETURNING event_id`,
+      key, new Date().toISOString()
+    ).toArray().length === 1;
+  }
+
   async getPolarState() {
     return this.store.getPolarState();
   }

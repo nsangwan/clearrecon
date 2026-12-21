@@ -194,7 +194,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     expect(curlCsvRes.json.result.balanceProof.statementClosingCents).toBe(45000);
   });
 
-  it("returns validated Polar checkoutUrl and upgrade info on 402 paywall responses", async () => {
+  it("returns tracked checkoutUrl and upgrade info on 402 paywall responses", async () => {
     const polarUrl = "https://buy.polar.sh/polar_cl_0eh5MwZZx9fTGsSoGMgkKQVzDTNADz4HV7czv0lcTgz";
     const paywallEnv = createMinimalEnv({
       POLAR_CHECKOUT_URL: polarUrl,
@@ -220,8 +220,8 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     expect(json).toMatchObject({
       ok: false,
       code: "PAYWALL_UPGRADE_REQUIRED",
-      checkoutUrl: polarUrl,
-      upgrade: { checkoutUrl: polarUrl },
+      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      upgrade: { checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro" },
     });
 
     // When POLAR_CHECKOUT_URL is unset on a non-canonical host, checkoutUrl and upgrade.checkoutUrl match
@@ -239,7 +239,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     );
     expect(fallbackRes.status).toBe(402);
     const fallbackJson = (await fallbackRes.json()) as any;
-    expect(fallbackJson.checkoutUrl).toBe("https://staging.example.com/pricing#upgrade-pro");
+    expect(fallbackJson.checkoutUrl).toBe("https://clearrecon.pistacks.com/checkout/pro");
     expect(fallbackJson.upgrade.checkoutUrl).toBe(fallbackJson.checkoutUrl);
   });
 

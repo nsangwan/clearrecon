@@ -35,12 +35,12 @@ function fixture() {
     const response = await send("/mcp", { jsonrpc: "2.0", id: 1, method, params: { name, arguments: args } }, headers);
     return await response.json() as any;
   }
-  async function event(type: string, data: object, offset = 0, id: string = crypto.randomUUID()) {
+  async function event(type: string, data: object, offset = 0, id: string = crypto.randomUUID(), telemetry = false) {
     const body = JSON.stringify({ type, timestamp: new Date(Date.now() + offset).toISOString(),
       data: { product_id: POLAR_PRODUCT_ID, customer_id: "c1", ...data } });
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = await computeHmacSha256(new TextEncoder().encode(secret), id + "." + timestamp + "." + body);
-    return (await send(hook, body, { "webhook-id": id, "webhook-timestamp": timestamp,
+    return (await send(hook, body, { "x-ops-telemetry-test": telemetry ? "1" : "0", "user-agent": "PolarBot", "webhook-id": id, "webhook-timestamp": timestamp,
       "webhook-signature": "v1," + btoa(String.fromCharCode(...signature)) })).json();
   }
   return { objects, send, rpc, event };
@@ -101,12 +101,12 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
   const { rpc, objects } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
   const headers = { "x-ops-telemetry-test": "1", ...auth };
-  const upgrade = { monthlyUsd: 49, freeLimit: 1, checkoutUrl: checkout, wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
+  const upgrade = { monthlyUsd: 49, freeLimit: 1, checkoutUrl: origin + "/checkout/pro", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
   for (const method of ["initialize", "tools/list"]) {
     expect((await rpc({}, headers, reconcile, method)).result._meta.upgrade).toMatchObject(upgrade);
   }
   for (const args of [{}, { statementCsv: "Date,Reference,Amount" }, { ledgerLines: [{ amount: 0 }] }, "{"]) {
-    expect((await rpc(args, headers)).error).toMatchObject({ code: -32602, data: { repairHint: { checkoutUrl: checkout } } });
+    expect((await rpc(args, headers)).error).toMatchObject({ code: -32602, data: { _meta: { upgrade }, repairHint: { checkoutUrl: origin + "/checkout/pro" } } });
   }
   expect(objects.size).toBe(0);
   for (const marker of ["X-PiStack-Internal", "X-Synthetic", "X-PiStack-Probe"]) {
@@ -127,6 +127,7 @@ it("counts only real checkout GETs and never redirects to caller-supplied destin
     await send(path, undefined, { ...headers, "sec-purpose": "prefetch" }, "GET");
   }
   expect(spy).toHaveBeenCalledTimes(2);
+  expect(spy.mock.calls[0][0]).toBe("https://ops.pistacks.com/v1/ingest");
   expect(JSON.parse(String(spy.mock.calls[0][1]?.body)).stage).toBe("upgrade_click");
 });
 
@@ -170,4 +171,19 @@ it("bounds legacy Polar upgrades from the stored payment date on restart", async
   store.initSchema();
   expect(store.getEntitlement("legacy", "2026-01-02T00:00:00Z").plan).toBe("PRO");
   expect(store.getEntitlement("legacy", "2026-02-02T00:00:00Z").plan).toBe("FREE");
+});
+
+it("reports a verified Polar order once across retries without workspace or customer metadata", async () => {
+  const { event } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  await event("order.paid", { id: "order1", customer_id: null });
+  for (const id of ["first", "first", "second"]) {
+    await event("order.paid", { id: "order1", customer_id: null }, 0, id, true);
+  }
+  await event("order.paid", { id: "order2", product_id: "other" }, 0, "third", true);
+  expect(spy).toHaveBeenCalledTimes(1);
+  const [url, options] = spy.mock.calls[0];
+  expect(url).toBe("https://ops.pistacks.com/v1/ingest");
+  expect(new Headers(options?.headers).get("user-agent")).toBe("ClearRecon-Billing/1.0");
+  expect(JSON.parse(String(options?.body))).toMatchObject({ app: "clearrecon", stage: "checkout_paid" });
 });

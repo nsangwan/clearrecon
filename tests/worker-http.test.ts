@@ -1004,8 +1004,8 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
   it("returns HTTP 400 for MISSING_RAW_TEXT without probe telemetry while suppressing invalid-row friction and keeping 5xx Sentry capture intact", async () => {
     const { env } = createMockWorkerEnv();
-    const checkoutUrl = "https://buy.polar.sh/test-checkout";
-    Object.assign(env, { POLAR_CHECKOUT_URL: checkoutUrl });
+    const checkoutUrl = "https://clearrecon.pistacks.com/checkout/pro";
+    Object.assign(env, { POLAR_CHECKOUT_URL: "https://buy.polar.sh/test-checkout" });
     const pending: Promise<unknown>[] = [];
     const ctx = {
       waitUntil(p: Promise<unknown>) {

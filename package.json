@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "build": "wrangler types && tsc --noEmit && wrangler deploy --dry-run --outdir=dist",
     "test": "vitest run",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --infer-origin-from-routes=false",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

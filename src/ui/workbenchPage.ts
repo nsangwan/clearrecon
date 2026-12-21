@@ -1,5 +1,5 @@
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
-import { CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
+import { CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
 import {
   DEMO_CURRENCY,
   DEMO_CUTOFF_DATE,
@@ -1334,7 +1334,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         }
       }
 
-      async function executeReconciliation() {
+      async function executeReconciliation(autoPreview = false) {
         const statementCsv = elStmt.value.trim();
         const ledgerCsv = elLedger.value.trim();
         if (![statementCsv, ledgerCsv].every(csv => csv.split('\\n').filter(line => line.trim()).length >= 2)) {
@@ -1353,6 +1353,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             headers: {
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
+              ...(autoPreview === true ? { 'X-PiStack-Internal': '1' } : {}),
               ...(extractedSample ? { 'X-PiStack-Sample': '1' } : {}),
             },
             body: JSON.stringify({
@@ -1371,6 +1372,13 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           if (!resp.ok || !data.ok) {
             renderEntitlement(data.entitlement);
             setStatus(data.message || data.error || 'Reconciliation request could not complete.', 'error');
+            if (resp.status === 402) {
+              const upgrade = document.createElement('a');
+              upgrade.href = '${CHECKOUT_URL}';
+              upgrade.textContent = 'Upgrade to ClearRecon Pro ($49/month)';
+              elStatus.append(' ', upgrade);
+              elStatus.scrollIntoView({ block: 'center' });
+            }
             return;
           }
 
@@ -1389,7 +1397,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         }
       }
 
-      function loadPreset(name, run) {
+      function loadPreset(name, run, autoPreview = false) {
         if (!Object.hasOwn(boot.ledgers, name)) return;
         const ledger = boot.ledgers[name];
         elVendor.value = boot.demoVendorName;
@@ -1401,7 +1409,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         elLedger.value = ledger.csv;
         loadedPreset = { statementCsv: elStmt.value, ledgerCsv: elLedger.value };
         currentSessionId = null;
-        if (run) executeReconciliation();
+        if (run) executeReconciliation(autoPreview);
         else setStatus(ledger.label + ' sample loaded. Run reconciliation to check the closing balance.');
       }
 
@@ -1667,7 +1675,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       });
 
       const preset = (params.get('preset') || (params.get('demo') ? 'xero' : '')).toLowerCase();
-      if (preset) loadPreset(preset === 'demo' ? 'xero' : preset, true);
+      if (preset) loadPreset(preset === 'demo' ? 'xero' : preset, true, true);
       else if (boot.preset) loadPreset(boot.preset, false);
     })();
   </script>

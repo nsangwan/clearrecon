@@ -99,16 +99,7 @@ export const resultUpgradeScript = `
   }
 
   if (proPanel) {
-    const checkoutLink = proPanel.querySelector('[data-upgrade-cta="post-recon-result"]') || proPanel.querySelector('[data-upgrade-cta]');
     const leadCurrencyEl = proPanel.querySelector('#lead-currency');
-    if (checkoutLink) {
-      checkoutLink.addEventListener('click', event => {
-        event.stopPropagation();
-        const ds = event.currentTarget?.dataset || {};
-        sendUpgradeIntent(ds.upgradeCta || 'post-recon-result', ds.upgradeTier || 'pro', leadCurrencyEl?.value);
-      });
-    }
-
     const wisePanel = proPanel.querySelector('#wise-invoice-panel');
     const wiseToggle = proPanel.querySelector('#wise-invoice-toggle');
     if (wiseToggle) {

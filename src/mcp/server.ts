@@ -355,7 +355,7 @@ function invalidToolInput(
   ].join(" ");
   return {
     status: 200,
-    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { isError: true, repairHint, proUpgrade: upgrade } } },
+    body: { jsonrpc: "2.0", id, error: { code: -32602, message, data: { _meta: { upgrade: mcpUpgrade(env) }, isError: true, repairHint, proUpgrade: upgrade } } },
   };
 }
 
@@ -490,8 +490,9 @@ function buildDiscrepancySummary(
   };
 }
 
-export function handleClearReconMcpGetInfo(publicBaseUrl: string) {
+export function handleClearReconMcpGetInfo(publicBaseUrl: string, env: Env) {
   return {
+    _meta: { upgrade: mcpUpgrade(env) },
     name: "clearrecon-mcp",
     version: registry.version,
     protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
@@ -693,7 +694,7 @@ export async function handleClearReconMcpPost(
         if (usage && !usage.allowed) {
           return { status: 200, body: { jsonrpc: "2.0", id: rpcId, error: {
             code: -32002, message: usage.error ?? "Free statement used. Reuse it or upgrade to ClearRecon Pro.",
-            data: { upgrade: _meta.upgrade, entitlement: usage.entitlement },
+            data: { _meta, upgrade: _meta.upgrade, entitlement: usage.entitlement },
           } } };
         }
         entitlement = usage?.entitlement;
