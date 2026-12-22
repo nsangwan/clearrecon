@@ -174,7 +174,7 @@ function isCheckoutClick(request: Request): boolean {
     h.get("sec-fetch-dest") === "document" &&
     /^Mozilla\/5\.0 /i.test(agent) &&
     !/bot|crawl|spider|slurp|preview|headless|curl|wget|python|mcpclient|pistackverifier|lighthouse|gtmetrix|facebookexternalhit/i.test(agent) &&
-    !["sec-purpose", "purpose", "x-purpose", "x-moz"].some(name => /prefetch|prerender/i.test(h.get(name) ?? "")) &&
+    !["sec-purpose", "purpose", "x-purpose", "x-moz"].some(name => /prefetch|prerender|preview/i.test(h.get(name) ?? "")) &&
     !/(?:^|;\s*)__Host-clearrecon-upgrade=1(?:;|$)/.test(h.get("cookie") ?? "") &&
     !shouldSkipOpsFetch(request);
 }

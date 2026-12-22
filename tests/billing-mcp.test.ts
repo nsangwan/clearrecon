@@ -93,6 +93,33 @@ it("expires at the paid period end, including scheduled cancellation", async () 
   expect((await rpc(rows("B"))).result._meta.entitlement.plan).toBe("FREE");
 });
 
+it("unlocks the blocked statement after a metadata-free paid order and license activation", async () => {
+  const { send, event } = fixture();
+  const stages: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (url === "https://ops.pistacks.com/v1/ingest") {
+      stages.push(JSON.parse(String(init?.body)).stage);
+      return new Response();
+    }
+    expect(url).toBe("https://api.polar.sh/v1/customer-portal/license-keys/validate");
+    return Response.json({ benefit_id: POLAR_BENEFIT_ID, status: "granted", customer_id: "c1" });
+  });
+  const path = "/api/v1/reconcile";
+  const first = rows("A");
+  expect((await send(path, { ...first, ledgerLines: first.statementLines }, { "x-ops-telemetry-test": "1" })).status).toBe(200);
+  expect(stages).toContain("own_data_success");
+  const blocked = await send(path, rows("B"));
+  expect(blocked.status).toBe(402);
+  expect(await blocked.json()).toMatchObject({ checkoutUrl: origin + "/checkout/pro" });
+  const redirect = await send("/checkout/pro", undefined, navigation, "GET");
+  expect(redirect.headers.get("location")).toBe(checkout);
+  expect(stages.filter(stage => stage === "upgrade_click")).toHaveLength(1);
+  await event("order.paid", { id: "purchase" });
+  expect((await send(path, rows("B"))).status).toBe(402);
+  expect((await send("/api/v1/billing/activate-license", { licenseKey: "test" })).status).toBe(200);
+  expect((await send(path, rows("B"))).status).toBe(200);
+});
+
 it("links verified license customers to metadata-free refunds and rejects stale keys across transports", async () => {
   const { rpc, send, event } = fixture();
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
@@ -173,6 +200,7 @@ it("redirects probes, speculative requests and HEAD without a click or cookie", 
       { "user-agent": "" }, { "user-agent": "curl/8" }, { "user-agent": "Mozilla/5.0 HeadlessChrome" },
       { "user-agent": "Mozilla/5.0 Googlebot" }, { "x-pistack-internal": "1" },
       { "sec-purpose": "prefetch" }, { "sec-purpose": "other", purpose: "prerender" },
+      { "sec-purpose": "preview" }, { purpose: "Preview" }, { "x-purpose": "preview" },
       { "x-purpose": "prefetch" }, { "x-moz": "prefetch" },
     ].map(extra => ({ ...navigation, ...extra })),
     navigation,
