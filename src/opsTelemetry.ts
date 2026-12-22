@@ -265,7 +265,9 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
     const ua = event.kind === "funnel" && event.stage === "checkout_paid"
       ? "ClearRecon-Billing/1.0" : request?.headers.get("user-agent");
     if (ua) headers["User-Agent"] = ua;
-    const ref = event.kind === "funnel" && event.stage === "checkout_paid" ? null : request?.headers.get("referer");
+    // Same-origin checkout links can carry private workspace or dispute URLs.
+    const checkout = event.kind === "funnel" && (event.stage === "checkout_paid" || event.stage === "upgrade_click");
+    const ref = checkout ? null : request?.headers.get("referer");
     if (ref) headers["Referer"] = ref;
 
     const opsTask = fetch(OPS_INGEST_URL, {

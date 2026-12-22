@@ -131,20 +131,58 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
   expect(spy).not.toHaveBeenCalled();
 });
 
-it("counts only real checkout GETs and never redirects to caller-supplied destinations", async () => {
+const navigation = {
+  referer: origin + "/dispute/private?workspaceId=private",
+  "x-ops-telemetry-test": "1", "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15",
+  "sec-fetch-user": "?1", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
+};
+
+it("counts one activated navigation across aliases without redirecting to caller-supplied destinations", async () => {
   const { send } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
-  const headers = { "x-ops-telemetry-test": "1" };
-  for (const path of ["/checkout/pro", "/api/checkout/pro"]) {
-    const response = await send(path + "?url=https://example.com", undefined, headers, "GET");
+  const first = await send("/api/checkout/monthly?url=https://example.com", undefined, navigation, "GET");
+  expect(first.status).toBe(307);
+  expect(first.headers.get("location")).toBe(checkout);
+  expect(first.headers.get("cache-control")).toBe("no-store");
+  const cookie = "__Host-clearrecon-upgrade=1";
+  expect(first.headers.get("set-cookie")).toBe(cookie + "; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
+  for (const path of ["/checkout/pro", "/api/checkout/pro", "/checkout", "/api/checkout/polar/", "/checkout/pro-monthly"]) {
+    const response = await send(path, undefined, { ...navigation, cookie: "other=1; " + cookie + "; last=1" }, "GET");
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe(checkout);
-    await send(path, undefined, headers, "HEAD");
-    await send(path, undefined, { ...headers, "sec-purpose": "prefetch" }, "GET");
+    expect(response.headers.has("set-cookie")).toBe(false);
   }
-  expect(spy).toHaveBeenCalledTimes(2);
+  expect(spy).toHaveBeenCalledTimes(1);
   expect(spy.mock.calls[0][0]).toBe("https://ops.pistacks.com/v1/ingest");
-  expect(JSON.parse(String(spy.mock.calls[0][1]?.body)).stage).toBe("upgrade_click");
+  const init = spy.mock.calls[0][1];
+  expect(new Headers(init?.headers).has("referer")).toBe(false);
+  const click = JSON.parse(String(init?.body));
+  expect(click).toMatchObject({ stage: "upgrade_click", route: "/checkout/pro" });
+  expect(click).not.toHaveProperty("referrer");
+  await send("/checkout/pro", undefined, navigation, "GET");
+  expect(spy).toHaveBeenCalledTimes(2);
+});
+
+it("redirects probes, speculative requests and HEAD without a click or cookie", async () => {
+  const { send } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  for (const headers of [
+    { "x-ops-telemetry-test": "1" },
+    ...[
+      { "sec-fetch-user": "" }, { "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe" },
+      { "user-agent": "" }, { "user-agent": "curl/8" }, { "user-agent": "Mozilla/5.0 HeadlessChrome" },
+      { "user-agent": "Mozilla/5.0 Googlebot" }, { "x-pistack-internal": "1" },
+      { "sec-purpose": "prefetch" }, { "sec-purpose": "other", purpose: "prerender" },
+      { "x-purpose": "prefetch" }, { "x-moz": "prefetch" },
+    ].map(extra => ({ ...navigation, ...extra })),
+    navigation,
+  ]) {
+    const response = await send("/checkout/pro", undefined, headers, headers === navigation ? "HEAD" : "GET");
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(checkout);
+    expect(response.headers.has("set-cookie")).toBe(false);
+  }
+  expect(spy).not.toHaveBeenCalled();
 });
 
 it("bounds unsigned Polar bodies at 256 KiB and rejects GET and HEAD", async () => {
@@ -229,6 +267,9 @@ it("retries Ops across restarts without losing a product-scoped purchase lacking
   await fireAlarm();
   expect(spy).toHaveBeenCalledTimes(3);
   const keys = spy.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  for (const [, init] of spy.mock.calls) {
+    expect(JSON.parse(String(init?.body))).toMatchObject({ stage: "checkout_paid", isBot: false });
+  }
   expect(keys[0]).toMatch(/^[a-f0-9]{64}$/);
   expect(new Set(keys).size).toBe(1);
 });

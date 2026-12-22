@@ -60,7 +60,7 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { OPS_APP, emitOps, emitRun, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
+import { OPS_APP, emitOps, emitRun, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
@@ -164,6 +164,21 @@ function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>, 
   return null;
 }
 
+// Checkout links are also published for MCP discovery. Gate only the metric.
+function isCheckoutClick(request: Request): boolean {
+  const h = request.headers;
+  const agent = h.get("user-agent") ?? "";
+  return request.method === "GET" &&
+    h.get("sec-fetch-user") === "?1" &&
+    h.get("sec-fetch-mode") === "navigate" &&
+    h.get("sec-fetch-dest") === "document" &&
+    /^Mozilla\/5\.0 /i.test(agent) &&
+    !/bot|crawl|spider|slurp|preview|headless|curl|wget|python|mcpclient|pistackverifier|lighthouse|gtmetrix|facebookexternalhit/i.test(agent) &&
+    !["sec-purpose", "purpose", "x-purpose", "x-moz"].some(name => /prefetch|prerender/i.test(h.get(name) ?? "")) &&
+    !/(?:^|;\s*)__Host-clearrecon-upgrade=1(?:;|$)/.test(h.get("cookie") ?? "") &&
+    !shouldSkipOpsFetch(request);
+}
+
 const router = {
   async dispatch(request: Request, env: Env, ctx: ExecutionContext, method: string): Promise<Response> {
     const url = new URL(request.url);
@@ -221,9 +236,6 @@ const router = {
       if (/^\/(api\/)?checkout(?:\/(?:pro|monthly|pro-monthly|polar))?\/?$/.test(pathname)) {
         if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
         const location = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_CHECKOUT_URL"));
-        if (request.method === "GET" && !/prefetch/i.test(request.headers.get("sec-purpose") || request.headers.get("purpose") || "")) {
-          report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pro", context: "pro" });
-        }
         if (!location) {
           const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
             ? jsonResponse({ error: "Checkout unavailable.", upgrade: proUpgrade(env) }, 503)
@@ -232,7 +244,12 @@ const router = {
           response.headers.set("Vary", "Accept");
           return response;
         }
-        return new Response(null, { status: 307, headers: { Location: location, "Cache-Control": "no-store" } });
+        const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
+        if (isCheckoutClick(request)) {
+          report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pro", context: "pro" });
+          headers.set("Set-Cookie", "__Host-clearrecon-upgrade=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
+        }
+        return new Response(null, { status: 307, headers });
       }
       const diagnostic = DIAGNOSTICS.find((entry) => entry.path === pathname);
       if (method === "GET" && (pathname === "/" || diagnostic)) {
