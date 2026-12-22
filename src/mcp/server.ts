@@ -1,3 +1,4 @@
+import { checkBothSides, ImportError } from "../engine/imports";
 import type { CaptureRun } from "../runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "../requestBody";
 import registry from "../../server.json";
@@ -264,14 +265,18 @@ function parseReconciliationInputs(args: Record<string, unknown>) {
     warnings.push(...parsedLed.warnings);
   }
 
-  return { currency, statementLines, ledgerLines, statementOpeningCents, ledgerOpeningCents, detectedLedgerFormat, warnings };
+  checkBothSides(args, statementLines.length, ledgerLines.length);
+  const reportCurrency = typeof args.currency === "string" && args.currency.trim()
+    ? currency : statementLines[0]?.currency ?? ledgerLines[0]?.currency ?? currency;
+  return { currency: reportCurrency, statementLines, ledgerLines, statementOpeningCents, ledgerOpeningCents, detectedLedgerFormat, warnings };
 }
 
 function runDeterministicReconcileFromArgs(args: Record<string, unknown>) {
   let inputs;
   try {
     inputs = parseReconciliationInputs(args);
-  } catch {
+  } catch (error) {
+    if (error instanceof ImportError) return { ok: false, rule: "MCP_PARSE_EMPTY_LINES", hint: error.message } as const;
     return { ok: false, rule: "MCP_PARSE_INVALID_LINES" } as const;
   }
   const { statementLines, ledgerLines } = inputs;
@@ -323,7 +328,8 @@ function invalidToolInput(
   id: unknown,
   tool: "reconcile_vendor_statement" | "summarize_discrepancies",
   rule: "MCP_PARSE_EMPTY_LINES" | "MCP_PARSE_INVALID_LINES" | "MCP_INVALID_RECONCILIATION_RESULT",
-  env: Env
+  env: Env,
+  hint?: string
 ) {
   const summary = tool === "summarize_discrepancies";
   const acceptedFields = [
@@ -342,7 +348,7 @@ function invalidToolInput(
       "statementCsv | statementRawText | statementLines",
       "ledgerCsv | ledgerLines",
     ],
-    recommendedAction: (summary ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply" : "Supply")
+    recommendedAction: hint ?? (summary ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply" : "Supply")
       + ' statement and ledger rows with a reference and a nonzero decimal amount, e.g. "1250.00". You can also use amountCents or debit/credit. Include CSV data below the header. Zero and missing amounts produce no lines.',
     minimalExample: exampleArgs,
     checkoutUrl: upgrade.checkoutUrl,
@@ -684,7 +690,7 @@ export async function handleClearReconMcpPost(
       } else {
         const outcome = runDeterministicReconcileFromArgs(args);
         if (!outcome.ok) {
-          return invalidToolInput(rpcId, toolName, supplied == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT", env);
+          return invalidToolInput(rpcId, toolName, supplied == null ? outcome.rule : "MCP_INVALID_RECONCILIATION_RESULT", env, "hint" in outcome ? outcome.hint : undefined);
         }
         // Only known demo content is free. Caller-provided sample flags affect analytics only.
         const demo = (isSampleInput({ ...args, isSample: false }) && !args.ledgerRawText && !args.statementRawText) ||

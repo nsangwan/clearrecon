@@ -36,5 +36,9 @@ export async function readBoundedBody(
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { ok: true, text: new TextDecoder().decode(merged) };
+  const type = request.headers.get("content-type") || "";
+  const legacy = /^\/api\/v1\/(?:extract-statement|reconcile)$/.test(new URL(request.url).pathname) &&
+    /^text\/(?:csv|plain|tab-separated-values)\s*;/i.test(type) &&
+    /;\s*charset=["']?(?:windows-1252|cp1252)["']?(?:;|$)/i.test(type);
+  return { ok: true, text: new TextDecoder(legacy ? "windows-1252" : "utf-8").decode(merged) };
 }

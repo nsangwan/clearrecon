@@ -1,3 +1,5 @@
+import { mt940Tag } from "../engine/mt940";
+import { checkedClosing, checkSource, ImportError, importHelp } from "../engine/imports";
 import { parseMoneyToCents, parseMoneyWithDrCr } from "../engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
 import { parseLedgerCsv, parseStatementCsv, type ParsedLedgerResult } from "../engine/parsers";
@@ -14,6 +16,7 @@ export interface ExtractedStatementPayload {
   balanceEquationVerified: boolean;
   extractionMethod:
     | "WORKERS_AI_LLAMA_3_3_70B"
+    | "DETERMINISTIC_MT940"
     | "DETERMINISTIC_TABULAR_CSV"
     | "DETERMINISTIC_REGEX_PARSER"
     | "DETERMINISTIC_VERIFIED_FALLBACK";
@@ -121,6 +124,7 @@ export function parseLedgerInput(
 }
 
 function extractTransactions(rawText: string, defaultCurrency: string, ledger: boolean): ExtractedStatementPayload {
+  checkSource(rawText);
   const currency = inferCurrencyFromText(rawText, defaultCurrency);
   const vendorName = inferVendorFromText(rawText);
   const statementCutoffDate = inferCutoffFromText(rawText);
@@ -132,30 +136,32 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     .map((l) => l.trim())
     .filter(Boolean);
   const commaOrTabRich = nonEmptyLines.filter((l) => l.includes(",") || l.includes("\t") || l.includes(";"));
-  if (!ledger && (commaOrTabRich.length >= 2 || nonEmptyLines[0]?.includes("|") || nonEmptyLines.length === 1)) {
-    const csvParsed = parseStatementCsv(rawText, currency);
+  if (!ledger && (mt940Tag.test(rawText) || commaOrTabRich.length >= 2 || nonEmptyLines[0]?.includes("|") || nonEmptyLines.length === 1)) {
+    const csvParsed = parseStatementCsv(rawText, defaultCurrency);
     if (csvParsed.lines.length > 0) {
-      const open = csvParsed.openingBalanceCents || openingCents;
+      const open = mt940Tag.test(rawText) ? csvParsed.openingBalanceCents : csvParsed.openingBalanceCents || openingCents;
       const close = csvParsed.extractedClosingBalanceCents ?? closingCents;
-      const computed =
-        open + csvParsed.lines.reduce((acc, l) => acc + l.payableDeltaCents, 0);
+      const computed = checkedClosing(open, csvParsed.lines);
       const diff = close !== undefined ? close - computed : 0;
-      if (close === undefined || diff === 0) {
-        return {
-          vendorName,
-          currency,
-          statementCutoffDate,
-          openingBalanceCents: open,
-          extractedClosingBalanceCents: close,
-          computedClosingBalanceCents: computed,
-          balanceDiscrepancyCents: diff,
-          balanceEquationVerified: close !== undefined ? diff === 0 : csvParsed.lines.length > 0,
-          extractionMethod: "DETERMINISTIC_TABULAR_CSV",
-          tokensUsed: 0,
-          lines: csvParsed.lines,
-          warnings: csvParsed.warnings,
-        };
+      if (diff !== 0) {
+        throw new ImportError("Check opening and closing balances against the sum of all signed amounts.");
       }
+      const currencies = new Set(csvParsed.lines.map(line => line.currency));
+      if (currencies.size !== 1) throw new ImportError("Split the table by currency. " + importHelp);
+      return {
+        vendorName,
+        currency: csvParsed.lines[0].currency,
+        statementCutoffDate,
+        openingBalanceCents: open,
+        extractedClosingBalanceCents: close,
+        computedClosingBalanceCents: computed,
+        balanceDiscrepancyCents: diff,
+        balanceEquationVerified: close !== undefined ? diff === 0 : csvParsed.lines.length > 0,
+        extractionMethod: mt940Tag.test(rawText) ? "DETERMINISTIC_MT940" : "DETERMINISTIC_TABULAR_CSV",
+        tokensUsed: 0,
+        lines: csvParsed.lines,
+        warnings: csvParsed.warnings,
+      };
     }
   }
 
@@ -345,14 +351,16 @@ export async function extractUnstructuredStatement(options: {
 
   // If input is already a clean tabular CSV/TSV with verified balance, no need to burn AI tokens
   if (
-    deterministic.extractionMethod === "DETERMINISTIC_TABULAR_CSV" &&
+    (deterministic.extractionMethod === "DETERMINISTIC_TABULAR_CSV" || deterministic.extractionMethod === "DETERMINISTIC_MT940") &&
     deterministic.lines.length > 0 &&
     deterministic.balanceEquationVerified
   ) {
     return deterministic;
   }
 
-  if (!options.ai || options.allowAi === false) {
+  // Do not let the model turn an empty table or a truncated prefix into a successful import.
+  if (!options.ai || options.allowAi === false || !/\d/.test(options.rawText) ||
+      options.rawText.length > 14_000 || /^(?:date|reference|ref|invoice)[,;\t]/im.test(options.rawText)) {
     return deterministic;
   }
 
@@ -431,9 +439,9 @@ Rules:
     const aiLines: SupplierStatementLine[] = [];
     for (let i = 0; i < (parsed.lines ?? []).length; i++) {
       const item = parsed.lines![i];
-      if (item.amount === undefined) continue;
+      if (item.amount === undefined) throw new Error("Missing extracted amount");
       const amountCents = Math.abs(parseMoneyToCents(item.amount));
-      if (amountCents === 0) continue;
+      if (amountCents === 0) throw new Error("Empty extracted amount");
 
       const rawType = (item.type || "INVOICE").toUpperCase();
       const type: StatementLineType =
@@ -482,7 +490,8 @@ Rules:
       };
     }
 
-    if (aiLines.length > 0) {
+    if (aiVerified && extractedClosingBalanceCents !== undefined &&
+        aiLines.length >= deterministic.lines.length && Number.isSafeInteger(computedClosing)) {
       return {
         vendorName: parsed.vendorName || deterministic.vendorName,
         currency,

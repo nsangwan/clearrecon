@@ -51,7 +51,10 @@ function parseCleanMoneyStringToCents(raw: string): number {
   }
 
   // Strip currency codes & symbols ($, £, €, ₹, ¥, USD, GBP, EUR, INR, AUD, CAD, NZD, SGD)
-  s = s.replace(/[A-Za-z$£€₹¥]/g, "").trim();
+  s = s.replace(/^(?:USD|GBP|EUR|INR|AUD|CAD|NZD|SGD|CHF|JPY|HUF|(?:[ACS]|NZ)(?=\$))(?=\s|[$£€₹¥]|[0-9(+\-])/i, "")
+    .replace(/(?:USD|GBP|EUR|INR|AUD|CAD|NZD|SGD|CHF|JPY|HUF)$/i, "").trim()
+    .replace(/^([+-]?)[$£€₹¥]/, "$1").replace(/[$£€₹¥]$/, "").trim();
+  if (!/\d/.test(s)) throw new Error("Missing monetary digits");
 
   // Also handle currency-prefixed parentheses like "USD (1,234.56)" or "$(1,234.56)"
   if (s.startsWith("(") && s.endsWith(")")) {
@@ -83,6 +86,13 @@ function parseCleanMoneyStringToCents(raw: string): number {
   const lastDot = s.lastIndexOf(".");
   const lastComma = s.lastIndexOf(",");
 
+  // Reject malformed grouping instead of silently deleting extra separators.
+  if (lastComma >= 0 && lastDot >= 0) {
+    const valid = lastComma > lastDot
+      ? /^\d{1,3}(?:\.\d{3})+,\d+$/.test(s)
+      : /^\d{1,3}(?:,\d{2})*(?:,\d{3})+\.\d+$/.test(s);
+    if (!valid) throw new Error("Invalid monetary grouping");
+  }
   let normalized: string;
   if (lastDot !== -1 && lastComma !== -1) {
     if (lastComma > lastDot) {
@@ -100,6 +110,7 @@ function parseCleanMoneyStringToCents(raw: string): number {
     if (commaCount === 1 && (afterComma.length === 1 || afterComma.length === 2)) {
       normalized = s.replace(",", ".");
     } else {
+      if (!/^\d{1,3}(?:,\d{2})*(?:,\d{3})+$/.test(s)) throw new Error("Invalid monetary grouping");
       normalized = s.replace(/,/g, "");
     }
   } else if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(s)) {

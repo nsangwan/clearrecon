@@ -1,3 +1,5 @@
+import { mt940Tag, parseMt940 } from "./mt940";
+import { checkedClosing, checkSource, ImportError, importHelp, normalizeExport, rowLimitMessage } from "./imports";
 import { parseMoneyToCents, parseMoneyWithDrCr } from "./money";
 import { normalizeDate, normalizeInvoiceRef } from "./normalize";
 import type {
@@ -21,7 +23,10 @@ export function parseDelimitedTable(rawText: string): string[][] {
   if (table[0].includes("|") && table[1]?.includes("|")) {
     const alignment = cells(table[1]);
     if (alignment.length >= 2 && alignment.every(c => /^:?-+:?$/.test(c))) {
-      return [cells(table[0]), ...table.slice(2).filter(line => line.includes("|")).map(cells)];
+      if (table.length > 10002) throw new ImportError(rowLimitMessage);
+      const data = table.slice(2).filter(line => line.trim());
+      if (data.some(line => !line.includes("|"))) throw new ImportError(importHelp);
+      return [cells(table[0]), ...data.map(cells)];
     }
   }
 
@@ -47,11 +52,13 @@ export function parseDelimitedTable(rawText: string): string[][] {
     } else if (ch === '"' && currentCell.trim() === "") {
       inQuotes = true;
     } else if (ch === delimiter) {
+      if (currentRow.length >= 511) throw new ImportError("Limit the export to 512 columns.");
       currentRow.push(currentCell.trim());
       currentCell = "";
     } else if (ch === "\n") {
       currentRow.push(currentCell.trim());
       if (currentRow.some((c) => c !== "")) {
+        if (rows.length >= 10010) throw new ImportError(rowLimitMessage);
         rows.push(currentRow);
       }
       currentRow = [];
@@ -61,6 +68,7 @@ export function parseDelimitedTable(rawText: string): string[][] {
     }
   }
 
+  if (inQuotes) throw new ImportError("Close the unterminated CSV quote. " + importHelp);
   if (currentCell !== "" || currentRow.length > 0) {
     currentRow.push(currentCell.trim());
     if (currentRow.some((c) => c !== "")) {
@@ -99,8 +107,10 @@ function rowLooksLikeHeader(row: string[]): boolean {
   });
 }
 
-function transactionTable(text: string): string[][] {
-  const rows = parseDelimitedTable(text);
+function transactionTable(text: string) {
+  const parsed = parseDelimitedTable(text);
+  const rows = normalizeExport(parsed);
+  if (rows !== parsed) return { rows, signed: true };
   // Headerless 2-col [Reference, Amount] or 3-col [Date, Reference, Amount] rows
   // must have unambiguous references and monetary amounts on every sampled row.
   if (rows.length >= 1 && !rowLooksLikeHeader(rows[0])) {
@@ -119,7 +129,10 @@ function transactionTable(text: string): string[][] {
       }
     }
   }
-  return rows;
+  // Commas inside plain-text amounts do not make an OCR line a CSV header.
+  if (rows.length > 1 && !rows.slice(0, 10).some(row => row.length > 1 &&
+      row.some(cell => /^[a-z*#][a-z*# /_-]{0,63}$/i.test(cell) && rowLooksLikeHeader([cell])))) return { rows: [], signed: false };
+  return { rows, signed: false };
 }
 
 function detectDelimiter(text: string): string {
@@ -197,6 +210,8 @@ function findHeaderRowIndex(rows: string[][]): number {
         score++;
       }
     }
+    if (row.some(c => /^(?:amount|total|debit|credit|spend|gross|net|összeg)$/i.test(c)) &&
+        row.some(c => /^(?:date|reference|ref|invoice|transaction number|created_utc|könyvelés dátuma)$/i.test(c))) return idx;
     if (score > bestScore) {
       bestScore = score;
       bestIdx = idx;
@@ -297,6 +312,18 @@ function isSummaryOrTotalRow(row: string[]): "OPENING" | "CLOSING" | "TOTAL" | n
   return null;
 }
 
+function rowSummary(row: string[], dateCol: number, refCol: number, signed: boolean) {
+  if (signed && !/^(?:Opening|Closing) Balance$/.test(row[0])) {
+    const date = normalizeDate(row[0], true);
+    if ((date === "1970-01-01" && row[0] !== date) || !Number.isFinite(Date.parse(date)) ||
+          new Date(date).toISOString().slice(0, 10) !== date) throw new ImportError("Check the transaction date. " + importHelp);
+  }
+  if (signed) return isSummaryOrTotalRow([row[0]]);
+  if (dateCol < 0 || !HEADERLESS_DATE_RE.test(row[dateCol] ?? "")) return isSummaryOrTotalRow(row);
+  // A description like "payment of balance due" is still a transaction.
+  return refCol < 0 ? null : isSummaryOrTotalRow([row[refCol] ?? ""]);
+}
+
 function classifyTypeFromLabel(
   rawType: string,
   ref: string,
@@ -369,7 +396,15 @@ export function parseLedgerCsv(
   defaultCurrency = "USD"
 ): ParsedLedgerResult {
   const warnings: string[] = [];
-  const rows = transactionTable(csvText);
+  checkSource(csvText);
+  if (mt940Tag.test(csvText)) {
+    const parsed = parseMt940(csvText);
+    const format = forceFormat ?? "GENERIC_CSV";
+    return { ...parsed, format, lines: parsed.lines.map((line, i) => ({
+      ...line, id: `led-${i + 1}`, sourceFormat: format,
+    })) };
+  }
+  const { rows, signed } = transactionTable(csvText);
   if (rows.length < 2) {
     return {
       format: forceFormat ?? "GENERIC_CSV",
@@ -426,6 +461,7 @@ export function parseLedgerCsv(
   const currencyCol = findCol(normHeaders, ["currency code", "currency", "curr"]);
   const descCol = findCol(normHeaders, [
     "memo description",
+    "payee",
     "description",
     "particulars",
     "memo",
@@ -439,21 +475,19 @@ export function parseLedgerCsv(
     "amount",
     "open balance",
     "amountdue",
-    "balance",
     "gross",
   ]);
   const debitCol = findCol(normHeaders, ["debit", "dr"]);
   const creditCol = findCol(normHeaders, ["credit", "cr"]);
 
-  const preferDayFirst = format === "TALLY";
+  const preferDayFirst = format === "TALLY" || signed;
   const lines: ApLedgerLine[] = [];
   let openingBalanceCents = 0;
 
   for (let i = 0; i < dataRows.length; i++) {
     const row = dataRows[i];
     if (row.every((c) => c.trim() === "")) continue;
-
-    const summaryKind = isSummaryOrTotalRow(row);
+    const summaryKind = rowSummary(row, dateCol, refCol, signed);
     if (summaryKind === "TOTAL" || summaryKind === "CLOSING") {
       continue;
     }
@@ -463,7 +497,7 @@ export function parseLedgerCsv(
         try {
           openingBalanceCents = parseMoneyToCents(cellWithNum);
         } catch {
-          // ignore malformed opening balance cell
+          throw new ImportError(importHelp);
         }
       }
       continue;
@@ -489,6 +523,7 @@ export function parseLedgerCsv(
       if (format === "TALLY" && (debitCol !== -1 || creditCol !== -1)) {
         const dr = debitCol !== -1 ? Math.abs(parseMoneyToCents(row[debitCol])) : 0;
         const cr = creditCol !== -1 ? Math.abs(parseMoneyToCents(row[creditCol])) : 0;
+        if (dr && cr) throw new ImportError(importHelp);
         if (cr > 0) {
           // In Tally Sundry Creditor ledger, Credit = Purchase/Invoice increasing payable
           amountCents = cr;
@@ -509,6 +544,7 @@ export function parseLedgerCsv(
       } else if (debitCol !== -1 || creditCol !== -1) {
         const dr = debitCol !== -1 ? Math.abs(parseMoneyToCents(row[debitCol])) : 0;
         const cr = creditCol !== -1 ? Math.abs(parseMoneyToCents(row[creditCol])) : 0;
+        if (dr && cr) throw new ImportError(importHelp);
         // In generic AP liability ledger: Credit increases AP (+1), Debit decreases AP (-1)
         if (cr > 0 && dr === 0) {
           amountCents = cr;
@@ -522,20 +558,21 @@ export function parseLedgerCsv(
           signedHint = net >= 0 ? 1 : -1;
         }
       } else {
-        warnings.push(`Skipped ledger row ${i + 1}: no recognizable amount column.`);
-        continue;
+        if (amountCol === -1 && debitCol === -1 && creditCol === -1) continue;
+        throw new ImportError(importHelp);
       }
-    } catch (err) {
-      warnings.push(
-        `Skipped ledger row ${i + 1}: ${err instanceof Error ? err.message : "invalid amount"}`
-      );
-      continue;
+    } catch {
+      throw new ImportError(`Invalid ledger amount at record ${headerIdx + i + 2}. ` + importHelp);
     }
 
-    if (amountCents === 0) continue;
+    if (lines.length >= 10000) throw new ImportError(rowLimitMessage);
+    if (!amountCents || row.length > headers.length) {
+      throw new ImportError(`Check nonzero amount and column count at record ${headerIdx + i + 2}. ` + importHelp);
+    }
 
-    const lineType = classifyTypeFromLabel(rawType, rawRef, signedHint, format);
+    const lineType = classifyTypeFromLabel(rawType, signed ? "" : rawRef, signedHint, format);
     const payableDeltaCents = lineType === "INVOICE" ? amountCents : -amountCents;
+    if (rawRef.length > 512) throw new ImportError("Shorten transaction references to 512 characters or fewer.");
     const cleanRef = rawRef.trim() || `ROW-${i + 1}`;
 
     lines.push({
@@ -553,6 +590,7 @@ export function parseLedgerCsv(
     });
   }
 
+  checkedClosing(openingBalanceCents, lines);
   return { format, lines, openingBalanceCents, warnings };
 }
 
@@ -568,7 +606,9 @@ export function parseStatementCsv(
   defaultCurrency = "USD"
 ): ParsedStatementResult {
   const warnings: string[] = [];
-  const rows = transactionTable(csvText);
+  checkSource(csvText);
+  if (mt940Tag.test(csvText)) return parseMt940(csvText);
+  const { rows, signed } = transactionTable(csvText);
   if (rows.length < 2) {
     return {
       lines: [],
@@ -605,16 +645,11 @@ export function parseStatementCsv(
   const typeCol = findCol(normHeaders, ["type", "doc type", "transaction type", "kind"]);
   const debitCol = findCol(normHeaders, ["debit", "charges", "billed", "dr"]);
   const creditCol = findCol(normHeaders, ["credit", "payments", "credits", "cr"]);
-  const amountCol = findCol(normHeaders, ["amount", "total", "gross", "subtotal", "net", "value", "open balance", "amount due", "balance due"]);
+  const amountCol = findCol(normHeaders, ["amount", "total", "gross", "subtotal", "net", "value", "open balance", "amount due", "balance due",
+    ...(normHeaders.includes("invoice number") && normHeaders.includes("balance") && debitCol < 0 && creditCol < 0 ? ["balance"] : [])]);
   const balanceCol = findCol(normHeaders, ["running balance", "balance"]);
-  const effectiveAmountCol =
-    amountCol !== -1
-      ? amountCol
-      : debitCol === -1 && creditCol === -1 && balanceCol !== -1
-        ? balanceCol
-        : -1;
   const currencyCol = findCol(normHeaders, ["currency", "curr"]);
-  const descCol = findCol(normHeaders, ["description", "details", "memo", "notes", "particulars"]);
+  const descCol = findCol(normHeaders, ["description", "payee", "details", "memo", "notes", "particulars"]);
   const fxCol = findCol(normHeaders, ["fx rate", "exchange rate", "fx"]);
 
   const lines: SupplierStatementLine[] = [];
@@ -624,8 +659,7 @@ export function parseStatementCsv(
   for (let i = 0; i < dataRows.length; i++) {
     const row = dataRows[i];
     if (row.every((c) => c.trim() === "")) continue;
-
-    const summaryKind = isSummaryOrTotalRow(row);
+    const summaryKind = rowSummary(row, dateCol, refCol, signed);
     if (summaryKind === "OPENING") {
       const targetCell =
         (balanceCol !== -1 ? row[balanceCol] : undefined) ||
@@ -635,7 +669,7 @@ export function parseStatementCsv(
         try {
           openingBalanceCents = parseMoneyToCents(targetCell);
         } catch {
-          // ignore
+          throw new ImportError(importHelp);
         }
       }
       continue;
@@ -650,7 +684,7 @@ export function parseStatementCsv(
           try {
             extractedClosingBalanceCents = parseMoneyToCents(targetCell);
           } catch {
-            // ignore
+            throw new ImportError(importHelp);
           }
         }
       }
@@ -682,6 +716,7 @@ export function parseStatementCsv(
       if (hasDebitCredit) {
         const dr = debitCol !== -1 ? Math.abs(parseMoneyToCents(row[debitCol])) : 0;
         const cr = creditCol !== -1 ? Math.abs(parseMoneyToCents(row[creditCol])) : 0;
+        if (dr && cr) throw new ImportError(importHelp);
         debitCents = dr > 0 ? dr : undefined;
         creditCents = cr > 0 ? cr : undefined;
         if (dr > 0 && cr === 0) {
@@ -695,8 +730,8 @@ export function parseStatementCsv(
           amountCents = Math.abs(net);
           signedHint = net >= 0 ? 1 : -1;
         }
-      } else if (effectiveAmountCol !== -1 && (row[effectiveAmountCol] ?? "").trim() !== "") {
-        const parsed = parseMoneyWithDrCr(row[effectiveAmountCol]);
+      } else if (amountCol !== -1 && (row[amountCol] ?? "").trim() !== "") {
+        const parsed = parseMoneyWithDrCr(row[amountCol]);
         amountCents = Math.abs(parsed.cents);
         if (parsed.drCr) {
           signedHint = parsed.drCr === "CR" ? -1 : 1;
@@ -704,19 +739,19 @@ export function parseStatementCsv(
           signedHint = parsed.cents < 0 ? -1 : 1;
         }
       } else {
-        warnings.push(`Skipped statement row ${i + 1}: no recognizable amount/debit/credit cell.`);
-        continue;
+        if (amountCol === -1 && debitCol === -1 && creditCol === -1) continue;
+        throw new ImportError(importHelp);
       }
-    } catch (err) {
-      warnings.push(
-        `Skipped statement row ${i + 1}: ${err instanceof Error ? err.message : "invalid amount"}`
-      );
-      continue;
+    } catch {
+      throw new ImportError(`Invalid statement amount at record ${headerIdx + i + 2}. ` + importHelp);
     }
 
-    if (amountCents === 0) continue;
+    if (lines.length >= 10000) throw new ImportError(rowLimitMessage);
+    if (!amountCents || row.length > headers.length) {
+      throw new ImportError(`Check nonzero amount and column count at record ${headerIdx + i + 2}. ` + importHelp);
+    }
 
-    let lineType = classifyTypeFromLabel(rawType, rawRef, signedHint, "STATEMENT");
+    let lineType = classifyTypeFromLabel(rawType, signed ? "" : rawRef, signedHint, "STATEMENT");
     // If credit column was populated without explicit type, distinguish CN vs PMT
     if (signedHint < 0 && lineType === "INVOICE") {
       lineType = /^(?:CN|CRN|CREDIT)/i.test(rawRef.trim()) || /credit/i.test(description ?? "")
@@ -725,11 +760,12 @@ export function parseStatementCsv(
     }
 
     const payableDeltaCents = lineType === "INVOICE" ? amountCents : -amountCents;
+    if (rawRef.length > 512) throw new ImportError("Shorten transaction references to 512 characters or fewer.");
     const cleanRef = rawRef.trim() || `STMT-${i + 1}`;
 
     lines.push({
       id: `stmt-${i + 1}`,
-      date: normalizeDate(rawDate),
+      date: normalizeDate(rawDate, signed),
       reference: cleanRef,
       normalizedRef: normalizeInvoiceRef(cleanRef),
       type: lineType,
@@ -743,6 +779,10 @@ export function parseStatementCsv(
     });
   }
 
+  const closing = checkedClosing(openingBalanceCents, lines);
+  if (extractedClosingBalanceCents !== undefined && closing !== extractedClosingBalanceCents) {
+    throw new ImportError("Check the opening balance, signed transactions and closing balance.");
+  }
   return {
     lines,
     openingBalanceCents,

@@ -1223,7 +1223,7 @@ describe("commercial run telemetry", () => {
     }, expected: success },
     ...[true, "true", "1", 1, "yes"].flatMap(isSample => [
       { label: "sample reconciliation " + isSample, path: "/api/v1/reconcile", body: { ...custom, isSample }, expected: sample },
-      { label: "sample extraction " + isSample, path: "/api/v1/extract-statement", body: { rawText: "no transactions", isSample }, expected: sample },
+      { label: "sample extraction " + isSample, path: "/api/v1/extract-statement", body: { rawText: "no transactions", isSample }, status: 400, expected: sample },
       { label: "sample MCP " + isSample, path: "/mcp", body: mcp({ ...custom, isSample }), expected: sample },
     ]),
     { label: "sample dispute", path: "/api/v1/disputes", body: {
@@ -1231,11 +1231,11 @@ describe("commercial run telemetry", () => {
     }, expected: sample },
     { label: "header sample", path: "/api/v1/reconcile", body: custom, expected: sample, header: true },
     { label: "zero amounts", path: "/api/v1/reconcile", body: { statementLines: [{ amountCents: 0 }] }, expected: [], status: 400 },
-    { label: "flagged extraction", path: "/api/v1/extract-statement", body: { isSample: true, rawText: "no transactions" }, expected: sample },
+    { label: "flagged extraction", path: "/api/v1/extract-statement", body: { isSample: true, rawText: "no transactions" }, status: 400, expected: sample },
     { label: "raw demo", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT }, expected: sample },
     { label: "unbalanced extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT.replace("3,752.50", "3,000.00") }, expected: ["real_run"] },
     { label: "valid extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_STATEMENT_CSV.replaceAll("00842", "00999") }, expected: success },
-    { label: "no extracted lines", path: "/api/v1/extract-statement", body: { rawText: "no transactions" }, expected: ["real_run"] },
+    { label: "no extracted lines", path: "/api/v1/extract-statement", body: { rawText: "no transactions" }, status: 400, expected: ["real_run"] },
     { label: "demo MCP", path: "/mcp", body: mcp(demo), expected: sample },
     { label: "MCP error with HTTP 200", path: "/mcp", body: mcp({}), expected: [] },
     { label: "inline summary", path: "/mcp", body: mcp(custom, "summarize_discrepancies"), expected: ["mcp_call", ...success] },
@@ -1327,7 +1327,7 @@ describe("price feedback", () => {
 describe("real run capture", () => {
   const path = "/api/v1/extract-statement";
   const rawText = "Bearer hidden1, api_key=hidden2, sk-live-hidden3, 4111-1111 1111-1111";
-  async function execute(token: string, query = "", headers: Record<string, string> = {}, text = rawText) {
+  async function execute(token: string, query = "", headers: Record<string, string> = {}, text = rawText, expectedStatus = 400) {
     const { env, ctx } = createMockWorkerEnv({ OPS_EVAL_INGEST_TOKEN: token });
     const pending: Promise<unknown>[] = [];
     ctx.waitUntil = promise => { pending.push(promise); };
@@ -1337,7 +1337,7 @@ describe("real run capture", () => {
         method: "POST", headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ rawText: text }),
       }), env, ctx);
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(expectedStatus);
       await Promise.all(pending);
       return spy.mock.calls.filter(([url]) => url === "https://ops.pistacks.com/v1/evals/real-runs");
     } finally {
@@ -1384,7 +1384,7 @@ describe("real run capture", () => {
     "Ref\tAmount\tprivate key\rA\t12\topaqueValue",
     "Ref,Amount,secret",
   ])("withholds credential columns and derived totals for %s", async csv => {
-    const calls = await execute("test", "", {}, csv);
+    const calls = await execute("test", "", {}, csv, /[\r\n]/.test(csv) ? 200 : 400);
     const body = String(calls[0][1]?.body);
     expect(body).not.toContain("opaqueValue");
     expect(JSON.parse(body)).toMatchObject({

@@ -1,3 +1,4 @@
+import { checkBothSides, ImportError, importHelp } from "./engine/imports";
 import { priceFeedback } from "./priceFeedback";
 import { runCapture } from "./runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
@@ -537,6 +538,7 @@ const router = {
         emitRun(report, request, pathname, sample, verified);
         if (!sample) capture({ rawText, defaultCurrency }, extracted, extracted.warnings,
           verified ? [] : [extracted.lines.length ? "EXTRACT_BALANCE_MISMATCH" : "EXTRACT_ZERO_LINES"]);
+        if (!extracted.lines.length) throw new ImportError(importHelp);
         return response;
       }
 
@@ -557,6 +559,7 @@ const router = {
             {
               ok: false,
               error: parsedReq.error,
+              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
               example: reconcileExample,
             },
             400
@@ -570,6 +573,7 @@ const router = {
             {
               ok: false,
               error: "Invalid JSON or reconciliation rows. Supply statement and ledger rows with a reference and nonzero amount.",
+              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
               example: reconcileExample,
             },
             400
@@ -670,11 +674,14 @@ const router = {
             }
             warnings.push(...parsedLed.warnings);
           }
-        } catch {
+          checkBothSides(body, statementLines.length, ledgerLines.length);
+        } catch (error) {
+          if (error instanceof ImportError) throw error;
           return jsonResponse(
             {
               ok: false,
               error: "Invalid reconciliation row data. Ensure each row has a valid decimal amount, amountCents, or debit/credit value.",
+              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
               example: reconcileExample,
             },
             400
@@ -695,6 +702,7 @@ const router = {
               ok: false,
               error:
                 'No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays. Example: {"isSample":true,"statementLines":[{"reference":"INV-1001","amount":"1250.00"}],"ledgerLines":[{"reference":"INV-1001","amount":"1250.00"}]}',
+              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
               example: reconcileExample,
             },
             400
@@ -724,7 +732,8 @@ const router = {
           workspaceId,
           sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
           vendorName,
-          currency,
+          currency: typeof body.currency === "string" && body.currency.trim()
+            ? currency : statementLines[0]?.currency ?? ledgerLines[0]?.currency ?? currency,
           statementCutoffDate:
             typeof body.statementCutoffDate === "string" ? body.statementCutoffDate : undefined,
           statementOpeningCents,
@@ -1117,6 +1126,10 @@ const router = {
 
       return jsonResponse({ ok: false, error: `Route not found: ${method} ${pathname}` }, 404);
     } catch (error) {
+      if (error instanceof ImportError) {
+        return jsonResponse({ ok: false, error: error.message,
+          repairHint: { rule: "INVALID_STATEMENT", recommendedAction: error.message } }, 400);
+      }
       if (error instanceof PayloadTooLargeError) {
         return jsonResponse({ ok: false, error: error.message }, 413);
       }
