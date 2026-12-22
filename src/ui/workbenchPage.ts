@@ -1,3 +1,4 @@
+import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
 import { CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
 import {
@@ -1021,6 +1022,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <a href="/terms">Terms</a>
       <a href="/support">Support</a>
     </div>
+    <p>${retentionNotice}</p>
   </footer>
 
   <script id="clearrecon-bootstrap" type="application/json">${bootstrapData}</script>
@@ -1353,7 +1355,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             headers: {
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
-              ...(autoPreview === true ? { 'X-PiStack-Internal': '1' } : {}),
+              ...(autoPreview === true || params.get('internal') === '1' ? { 'X-PiStack-Internal': '1' } : {}),
               ...(extractedSample ? { 'X-PiStack-Sample': '1' } : {}),
             },
             body: JSON.stringify({
@@ -1444,6 +1446,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           const resp = await fetch('/api/v1/extract-statement', {
             method: 'POST',
             headers: {
+              ...(params.get('internal') === '1' ? { 'X-PiStack-Internal': '1' } : {}),
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
             },
@@ -1496,6 +1499,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           const resp = await fetch('/api/v1/disputes', {
             method: 'POST',
             headers: {
+              ...(params.get('internal') === '1' ? { 'X-PiStack-Internal': '1' } : {}),
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
             },

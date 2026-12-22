@@ -289,13 +289,15 @@ function coerceExtractTextValue(value: unknown, depth = 0): { rawText: string; c
 
 function extractFieldsFromObject(obj: Fields) {
   const { rawText, currency } = coerceExtractTextValue(obj);
-  return { rawText, defaultCurrency: currency ?? "USD" };
+  const sample = obj.isSample ?? obj.is_sample;
+  const isSample = sample === true || sample === "true" || sample === "1";
+  return { rawText, defaultCurrency: currency ?? "USD", ...(isSample ? { isSample } : {}) };
 }
 
 export function parseExtractStatementBody(
   rawBody: string,
   contentTypeHeader: string
-): { ok: true; rawText: string; defaultCurrency: string } | { ok: false; error: string } {
+): { ok: true; rawText: string; defaultCurrency: string; isSample?: boolean } | { ok: false; error: string } {
   const contentType = contentTypeHeader.toLowerCase();
   const trimmed = rawBody.trim();
 
@@ -305,6 +307,7 @@ export function parseExtractStatementBody(
     if (/^[\[{"]/.test(trimmed) || trimmed === "null") {
       const parsed = parseJsonBounded(trimmed);
       if (parsed.ok) {
+        if (isPlainObject(parsed.value)) return { ok: true, ...extractFieldsFromObject(parsed.value) };
         const { rawText, currency } = coerceExtractTextValue(parsed.value);
         return { ok: true, rawText, defaultCurrency: currency ?? "USD" };
       }
@@ -319,7 +322,7 @@ export function parseExtractStatementBody(
     if (!extracted.rawText.trim() && trimmed && !rawBody.includes("=") && !/^[\[{]/.test(trimmed)) {
       return { ok: true, rawText: rawBody, defaultCurrency: extracted.defaultCurrency };
     }
-    return { ok: true, rawText: extracted.rawText, defaultCurrency: extracted.defaultCurrency };
+    return { ok: true, ...extracted };
   }
 
   if (!trimmed) {
@@ -348,7 +351,7 @@ export function parseExtractStatementBody(
   }
   if (isPlainObject(parsed.value)) {
     const extracted = extractFieldsFromObject(parsed.value);
-    return { ok: true, rawText: extracted.rawText, defaultCurrency: extracted.defaultCurrency };
+    return { ok: true, ...extracted };
   }
   return { ok: true, rawText: "", defaultCurrency: "USD" };
 }

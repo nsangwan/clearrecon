@@ -1,3 +1,4 @@
+import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
 import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL } from "../distribution";
 import {
@@ -296,6 +297,23 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
       border-radius: 10px;
       padding: 1.1rem;
     }
+    .price-feedback { margin-top: 12px; font-size: .9rem; }
+    .price-feedback summary { color: var(--accent); cursor: pointer; padding: 8px 0; text-underline-offset: 3px; }
+    .price-feedback summary:hover { text-decoration: underline; }
+    .price-feedback form:not([hidden]) { display: grid; gap: 14px; margin-top: 8px; }
+    .price-feedback label { display: grid; gap: 5px; font-weight: 600; }
+    .price-feedback input, .price-feedback textarea {
+      width: 100%; min-width: 0; padding: 10px; font: 1rem var(--sans); color: var(--ink);
+      border: 1px solid #8997aa; border-radius: 7px; resize: vertical;
+    }
+    .price-feedback button {
+      justify-self: start; padding: 10px 16px; border: 1px solid var(--accent); border-radius: 7px;
+      background: var(--accent-soft); color: var(--accent-hover); font: inherit; font-weight: 600; cursor: pointer;
+    }
+    .price-feedback button:hover { background: #dbeafe; }
+    .price-feedback button:disabled { cursor: wait; opacity: .65; }
+    .price-feedback :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .price-feedback [role=status]:not(:empty) { margin-top: 12px; }
     .feature-box h3 { margin-block-start: 0; }
     pre {
       background: #0f172a;
@@ -419,6 +437,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
       <a href="/terms">Terms</a>
       <a href="/support">Support</a>
     </nav>
+    <p>${retentionNotice}</p>
   </footer>
   ${opts.inlineScript ? `<script type="module">${opts.inlineScript}</script>` : ""}
   <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
@@ -864,6 +883,50 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <span class="cta-title">Upgrade to ClearRecon Pro — $49/mo</span>
             <span class="cta-desc">Activate with your Polar license key</span>
           </a>
+          <details class="price-feedback">
+            <summary>Need a lower price? Tell us what's fair.</summary>
+            <form method="post" action="/api/price-feedback">
+              <label>Email
+                <input name="email" type="email" autocomplete="email" required maxlength="254" pattern=".+@.+[.].+">
+              </label>
+              <label>What would you pay, or what was missing? (optional)
+                <textarea name="note" rows="2" maxlength="1000"></textarea>
+              </label>
+              <button type="submit">Send feedback</button>
+            </form>
+            <div role="status"></div>
+          </details>
+          <script>
+            (() => {
+              const form = document.querySelector('.price-feedback form');
+              const status = form.nextElementSibling;
+              const button = form.querySelector('button');
+              form.addEventListener('submit', async event => {
+                event.preventDefault();
+                if (button.disabled) return;
+                button.disabled = true;
+                status.textContent = 'Sending…';
+                try {
+                  const response = await fetch(form.action, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(Object.fromEntries(new FormData(form))),
+                  });
+                  const data = await response.json();
+                  if (response.ok && data.ok) {
+                    form.reset();
+                    form.hidden = true;
+                    status.textContent = 'Thank you. We’ve received your feedback.';
+                  } else {
+                    status.textContent = data.error || 'Please try again.';
+                  }
+                } catch {
+                  status.textContent = 'We couldn’t send your feedback. Please try again.';
+                } finally {
+                  button.disabled = false;
+                }
+              });
+            })();
+          </script>
         </div>
       </div>
     </article>

@@ -1,3 +1,4 @@
+import type { CaptureRun } from "../runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "../requestBody";
 import registry from "../../server.json";
 import { mcpUpgrade, proUpgrade } from "../pro";
@@ -512,7 +513,8 @@ export async function handleClearReconMcpPost(
   onOpsEvent?: (event: OpsEventPayload) => void,
   authorize?: (input: Extract<ReturnType<typeof runDeterministicReconcileFromArgs>, { ok: true }>, demo: boolean) => Promise<{
     allowed: boolean; entitlement?: unknown; error?: string;
-  }>
+  }>,
+  capture?: CaptureRun
 ): Promise<{
   status: number;
   body: unknown | null;
@@ -700,6 +702,7 @@ export async function handleClearReconMcpPost(
         entitlement = usage?.entitlement;
         const result = outcome.result;
         output = summary ? buildDiscrepancySummary(result, format) : result;
+        if (live) capture?.({ name: toolName, arguments: args }, output, result.warnings);
         if (!summary && (!result.balanceProof.isPennyExact || result.unmatched.length)) {
           live?.({
             app: OPS_APP, kind: "friction", route: "/mcp", category: "verifier_fail",

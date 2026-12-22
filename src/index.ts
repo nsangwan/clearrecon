@@ -1,3 +1,5 @@
+import { priceFeedback } from "./priceFeedback";
+import { runCapture } from "./runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
 import { POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, checkLicense, polarState } from "./polar";
 import { CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
@@ -201,6 +203,8 @@ const router = {
       return Response.redirect(CLEARRECON_CANONICAL_ORIGIN + pathname + url.search, 301);
     }
 
+    if (pathname === "/api/price-feedback") return priceFeedback(request);
+
     if (method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -209,6 +213,7 @@ const router = {
       /\/+$/,
       ""
     );
+    const capture = runCapture(request, env, ctx, pathname);
     const report = (event: OpsEventPayload) => emitOps(ctx, request, event);
     const workspaceId = sanitizeWorkspaceId(
       request.headers.get("X-Workspace-Id") || url.searchParams.get("workspaceId")
@@ -311,7 +316,7 @@ const router = {
             return env.RECON_WORKSPACE.getByName("ws:" + workspaceId).consumeStatement({
               workspaceId, statementFingerprint, isDemo, licensed: Boolean(license),
             });
-          });
+          }, capture);
           if (mcpOut.body === null) {
             return new Response(null, { status: mcpOut.status, headers: CORS_HEADERS });
           }
@@ -528,7 +533,10 @@ const router = {
         }
 
         const response = jsonResponse({ ok: true, workspaceId, extracted, entitlement });
-        emitRun(report, request, pathname, isSampleInput({ statementRawText: rawText }), verified);
+        const sample = isSampleInput({ statementRawText: rawText, isSample: parsedExtract.isSample });
+        emitRun(report, request, pathname, sample, verified);
+        if (!sample) capture({ rawText, defaultCurrency }, extracted, extracted.warnings,
+          verified ? [] : [extracted.lines.length ? "EXTRACT_BALANCE_MISMATCH" : "EXTRACT_ZERO_LINES"]);
         return response;
       }
 
@@ -772,7 +780,9 @@ const router = {
           vendorRules: rpcRes.vendorRules,
         });
         // Sample headers affect analytics only, never workspace entitlements.
-        emitRun(report, request, pathname, isBuiltInDemo || isSampleInput(body), true);
+        const sample = isBuiltInDemo || isSampleInput(body);
+        emitRun(report, request, pathname, sample, true);
+        if (!sample && body.isDemo !== true) capture(body, rpcRes.result, rpcRes.result.warnings);
         return response;
       }
 
@@ -901,7 +911,12 @@ const router = {
 
         const shareUrl = `${publicBaseUrl}/dispute/${shareToken}`;
         const response = jsonResponse({ ok: true, shareToken, shareUrl, packet });
-        if (reconciledInput) emitRun(report, request, pathname, isSampleInput(body), true);
+        if (reconciledInput && directResult) {
+          const sample = isSampleInput(body);
+          emitRun(report, request, pathname, sample, true);
+          const { statementCsv, ledgerCsv, vendorName, currency } = body;
+          if (!sample) capture({ statementCsv, ledgerCsv, vendorName, currency }, directResult, directResult.warnings);
+        }
         return response;
       }
 

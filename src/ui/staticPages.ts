@@ -1,3 +1,4 @@
+import { retentionNotice } from "./retention";
 import { CLEARRECON_CANONICAL_ORIGIN } from "../distribution";
 
 function escapeAttr(text: string): string {
@@ -76,6 +77,7 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string, path = "
   <footer>
     <span>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
     <span><a href="/pricing">Pricing</a> • <a href="/llms.txt">llms.txt</a> • <a href="/privacy">Privacy</a> • <a href="/terms">Terms</a> • <a href="/support">Support</a></span>
+    <p>${retentionNotice}</p>
   </footer>
   <script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>
 </body>
@@ -119,7 +121,8 @@ export function renderPrivacyPage(): string {
     "Effective Date: December 12, 2026 — Built for accounting firms, CA practices, and SMB AP teams requiring strict financial data isolation.",
     `
     <h2>1. Data We Process &amp; Tenant Isolation</h2>
-    <p>ClearRecon processes supplier statement lines, AP ledger rows (Xero, QuickBooks Online, Tally, Zoho Books, and Google Sheets), and learned vendor tolerance rules solely to perform deterministic statement reconciliation and generate vendor dispute packets you explicitly request. Each workspace is isolated inside its own dedicated Cloudflare SQLite Durable Object instance.</p>
+    <p>ClearRecon processes supplier statement lines, AP ledger rows (Xero, QuickBooks Online, Tally, Zoho Books, and Google Sheets), and learned vendor tolerance rules to perform deterministic statement reconciliation and generate vendor dispute packets you explicitly request. Each workspace is isolated inside its own dedicated Cloudflare SQLite Durable Object instance.</p>
+    <p>${retentionNotice}</p>
 
     <h2>2. Google Workspace &amp; Google Sheets Add-on Data Policy</h2>
     <p>The ClearRecon Google Sheets Add-on requests only narrow, document-scoped permissions (<code>https://www.googleapis.com/auth/spreadsheets.currentonly</code>, <code>script.container.ui</code>, and <code>script.external_request</code> to our Worker API). We never read files across your Google Drive, never sell financial or supplier data, and never use customer accounting data to train foundation AI models.</p>

@@ -1216,9 +1216,13 @@ describe("commercial run telemetry", () => {
       body: { statementCsv: key === "tally" ? DEMO_INR_STATEMENT_CSV : DEMO_STATEMENT_CSV, ledgerCsv: ledger.csv },
       expected: sample,
     })),
-    { label: "custom lines", path: "/api/v1/reconcile", body: custom, expected: success },
+    { label: "custom lines", path: "/api/v1/reconcile", body: {
+      ...custom, workspaceId: "private-workspace", extra: "private-extra",
+      statementLines: [{ ...custom.statementLines[0], apiKey: "private-key", description: "Bearer private-token" }],
+    }, expected: success },
     { label: "header sample", path: "/api/v1/reconcile", body: custom, expected: sample, header: true },
     { label: "zero amounts", path: "/api/v1/reconcile", body: { statementLines: [{ amountCents: 0 }] }, expected: [], status: 400 },
+    { label: "flagged extraction", path: "/api/v1/extract-statement", body: { isSample: true, rawText: "no transactions" }, expected: sample },
     { label: "raw demo", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT }, expected: sample },
     { label: "unbalanced extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_RAW_UNSTRUCTURED_STATEMENT_TEXT.replace("3,752.50", "3,000.00") }, expected: ["real_run"] },
     { label: "valid extraction", path: "/api/v1/extract-statement", body: { rawText: DEMO_STATEMENT_CSV.replaceAll("00842", "00999") }, expected: success },
@@ -1226,9 +1230,13 @@ describe("commercial run telemetry", () => {
     { label: "demo MCP", path: "/mcp", body: mcp(demo), expected: sample },
     { label: "MCP error with HTTP 200", path: "/mcp", body: mcp({}), expected: [] },
     { label: "inline summary", path: "/mcp", body: mcp(custom, "summarize_discrepancies"), expected: ["mcp_call", ...success] },
+    { label: "real dispute", path: "/api/v1/disputes", body: { ...demo, statementCsv: DEMO_STATEMENT_CSV.replaceAll("00842", "00999") }, expected: success },
+    { label: "real MCP", path: "/mcp", body: mcp(custom), expected: ["mcp_call", ...success] },
     { label: "inline dispute", path: "/api/v1/disputes", body: demo, expected: sample },
   ])("$label", async (test) => {
-    const { env, ctx } = createMockWorkerEnv();
+    const { env, ctx } = createMockWorkerEnv({ OPS_EVAL_INGEST_TOKEN: "test" });
+    const pending: Promise<unknown>[] = [];
+    ctx.waitUntil = promise => { pending.push(promise); };
     const stages: string[] = [];
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       if (url === "https://ops.pistacks.com/v1/ingest") {
@@ -1244,9 +1252,111 @@ describe("commercial run telemetry", () => {
         method: "POST", headers, body: JSON.stringify(test.body),
       }), env, ctx);
       expect(response.status).toBe("status" in test ? test.status : 200);
+      await Promise.all(pending);
       expect(stages).toEqual(test.expected);
+      const evals = spy.mock.calls.filter(([url]) => url === "https://ops.pistacks.com/v1/evals/real-runs");
+      expect(evals).toHaveLength(stages.includes("real_run") ? 1 : 0);
+      if (evals.length) {
+        const body = String(evals[0][1]?.body);
+        expect(JSON.parse(body).route).toBe(test.path);
+        expect(body).not.toMatch(/private-|shareToken|shareUrl|contactEmail/);
+      }
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("price feedback", () => {
+  const submit = (body: string) => {
+    const { env, ctx } = createMockWorkerEnv();
+    return worker.fetch(new Request("https://clearrecon.test/api/price-feedback", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body,
+    }), env, ctx);
+  };
+
+  it("validates before forwarding and rejects oversized streams", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+    try {
+      for (const input of ["{", "null", "{}", '{"email":"x@y"}', '{"email":"x..y@example.org"}',
+        JSON.stringify({ email: "test@example.org", note: "x".repeat(1001) })]) {
+        expect((await submit(input)).status).toBe(400);
+      }
+      expect((await submit("€".repeat(3000))).status).toBe(413);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("pins app and plan and rejects redirects and network failures", async () => {
+    const spy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(Response.redirect("https://example.org"))
+      .mockRejectedValueOnce(new Error("private"));
+    try {
+      const body = JSON.stringify({ email: "test@example.org", note: "I'd pay $20", app: "override", plan: "override" });
+      expect(await (await submit(body)).json()).toEqual({ ok: true });
+      const [url, init] = spy.mock.calls[0];
+      expect(url).toBe("https://ops.pistacks.com/v1/evals/price-feedback");
+      expect(init).toMatchObject({ redirect: "manual", signal: expect.any(AbortSignal), method: "POST" });
+      expect(JSON.parse(String(init?.body))).toEqual({
+        app: "clearrecon", plan: "pro", email: "test@example.org", note: "I'd pay $20",
+        targetPrice: "$20", timestamp: expect.any(String),
+      });
+      for (let i = 0; i < 2; i++) {
+        const response = await submit(body);
+        expect(response.status).toBe(502);
+        expect(await response.text()).not.toMatch(/private|example.org/);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("real run capture", () => {
+  const path = "/api/v1/extract-statement";
+  const rawText = "Bearer hidden1, api_key=hidden2, sk-live-hidden3, 4111-1111 1111-1111";
+  async function execute(token: string, query = "", headers: Record<string, string> = {}, text = rawText) {
+    const { env, ctx } = createMockWorkerEnv({ OPS_EVAL_INGEST_TOKEN: token });
+    const pending: Promise<unknown>[] = [];
+    ctx.waitUntil = promise => { pending.push(promise); };
+    const spy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    try {
+      const response = await worker.fetch(new Request("https://clearrecon.test" + path + query, {
+        method: "POST", headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ rawText: text }),
+      }), env, ctx);
+      expect(response.status).toBe(200);
+      await Promise.all(pending);
+      return spy.mock.calls.filter(([url]) => url === "https://ops.pistacks.com/v1/evals/real-runs");
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("requires a token and excludes internal, replay and sample requests", async () => {
+    expect(await execute("")).toHaveLength(0);
+    expect(await execute("test", "?internal=1")).toHaveLength(0);
+    expect(await execute("test", "", { "X-PiStack-Internal": "1" })).toHaveLength(0);
+    expect(await execute("test", "", { "X-PiStack-Sample": "1" })).toHaveLength(0);
+  });
+
+  it("authenticates, scrubs and byte-bounds unverified runs even when ingest fails", async () => {
+    const calls = await execute("test", "", {}, rawText + "文".repeat(30000));
+    expect(calls).toHaveLength(1);
+    const init = calls[0][1];
+    expect(init).toMatchObject({ method: "POST", redirect: "manual", headers: { Authorization: "Bearer test" } });
+    expect(new Headers(init?.headers).has("X-PiStack-Internal")).toBe(false);
+    const body = String(init?.body);
+    expect(Buffer.byteLength(body)).toBeLessThan(65536);
+    expect(body).not.toMatch(/hidden|4111/);
+    expect(body).toContain("[REDACTED]");
+    expect(JSON.parse(body)).toMatchObject({
+      app: "clearrecon", route: path, runId: expect.any(String), inputPayload: { truncated: true },
+      outputPayload: expect.any(Object), warnings: expect.any(Array), errors: ["EXTRACT_ZERO_LINES"],
+      durationMs: expect.any(Number), ts: expect.any(String),
+    });
   });
 });
