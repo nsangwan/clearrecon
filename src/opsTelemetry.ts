@@ -208,12 +208,14 @@ async function reportSentryEvent(
   }).catch(() => {});
 }
 
+export const internalQueryMarkers = ["internal", "qa", "preview"] as const;
+
 export function synthetic(request: Request): boolean {
   const url = new URL(request.url);
   return request.headers.has("x-vitest") || request.headers.has("x-ops-capture") ||
     ["x-pistack-internal", "x-synthetic", "x-pistack-synthetic", "x-pistack-probe"].some(
       name => /^(1|true)$/i.test(request.headers.get(name) ?? "")
-    ) || url.searchParams.get("internal") === "1" ||
+    ) || internalQueryMarkers.some(name => url.searchParams.getAll(name).includes("1")) ||
     /\b(smoke|synthetic|probe|uptimerobot|healthcheck)\b/i.test(request.headers.get("user-agent") ?? "");
 }
 

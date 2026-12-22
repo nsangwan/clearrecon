@@ -1,3 +1,4 @@
+import { runCapture } from "../src/runEval";
 import { describe, expect, it, vi } from "vitest";
 import {
   generateCopilotResponse,
@@ -1220,6 +1221,14 @@ describe("commercial run telemetry", () => {
       ...custom, workspaceId: "private-workspace", extra: "private-extra",
       statementLines: [{ ...custom.statementLines[0], apiKey: "private-key", description: "Bearer private-token" }],
     }, expected: success },
+    ...[true, "true", "1", 1, "yes"].flatMap(isSample => [
+      { label: "sample reconciliation " + isSample, path: "/api/v1/reconcile", body: { ...custom, isSample }, expected: sample },
+      { label: "sample extraction " + isSample, path: "/api/v1/extract-statement", body: { rawText: "no transactions", isSample }, expected: sample },
+      { label: "sample MCP " + isSample, path: "/mcp", body: mcp({ ...custom, isSample }), expected: sample },
+    ]),
+    { label: "sample dispute", path: "/api/v1/disputes", body: {
+      ...demo, statementCsv: DEMO_STATEMENT_CSV.replaceAll("00842", "00999"), isSample: "yes",
+    }, expected: sample },
     { label: "header sample", path: "/api/v1/reconcile", body: custom, expected: sample, header: true },
     { label: "zero amounts", path: "/api/v1/reconcile", body: { statementLines: [{ amountCents: 0 }] }, expected: [], status: 400 },
     { label: "flagged extraction", path: "/api/v1/extract-statement", body: { isSample: true, rawText: "no transactions" }, expected: sample },
@@ -1338,9 +1347,76 @@ describe("real run capture", () => {
 
   it("requires a token and excludes internal, replay and sample requests", async () => {
     expect(await execute("")).toHaveLength(0);
-    expect(await execute("test", "?internal=1")).toHaveLength(0);
+    for (const marker of ["qa", "preview", "internal"]) {
+      expect(await execute("test", "?" + marker + "=1")).toHaveLength(0);
+    }
+    expect(await execute("test", "?qa=0&preview=0")).toHaveLength(1);
     expect(await execute("test", "", { "X-PiStack-Internal": "1" })).toHaveLength(0);
     expect(await execute("test", "", { "X-PiStack-Sample": "1" })).toHaveLength(0);
+  });
+
+  it.each(["true", "1", "yes", "false"])("handles form sample flag %s before capture", async isSample => {
+    const { env, ctx } = createMockWorkerEnv({ OPS_EVAL_INGEST_TOKEN: "test" });
+    const pending: Promise<unknown>[] = [];
+    ctx.waitUntil = promise => { pending.push(promise); };
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+    try {
+      const csv = "Date,Reference,Amount\n2026-01-01,INV-77,42.00";
+      for (const endpoint of ["reconcile", "extract-statement"]) {
+        const response = await worker.fetch(new Request("https://clearrecon.test/api/v1/" + endpoint, {
+          method: "POST", body: new URLSearchParams({ statementCsv: csv, ledgerCsv: csv, rawText: csv, isSample }),
+        }), env, ctx);
+        expect(response.status).toBe(200);
+      }
+      await Promise.all(pending);
+      const runs = spy.mock.calls.filter(([url]) => url === "https://ops.pistacks.com/v1/evals/real-runs");
+      expect(runs.map(([, init]) => JSON.parse(String(init?.body)).route)).toEqual(
+        isSample === "false" ? ["/api/v1/reconcile", path] : []);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    "api_key,Ref,Amount\nopaqueValue,A,12",
+    "Ref;Password;Amount\r\nA;opaqueValue;12",
+    'Ref,Amount,"access_token"\nA,12,opaqueValue',
+    "Ref\tAmount\tprivate key\rA\t12\topaqueValue",
+    "Ref,Amount,secret",
+  ])("withholds credential columns and derived totals for %s", async csv => {
+    const calls = await execute("test", "", {}, csv);
+    const body = String(calls[0][1]?.body);
+    expect(body).not.toContain("opaqueValue");
+    expect(JSON.parse(body)).toMatchObject({
+      inputPayload: { credentialColumn: true }, outputPayload: { redacted: true },
+    });
+  });
+
+  it("allows only structured metrics and known codes across the serialized run", async () => {
+    const { env, ctx } = createMockWorkerEnv({ OPS_EVAL_INGEST_TOKEN: "test" });
+    const pending: Promise<unknown>[] = [];
+    ctx.waitUntil = promise => { pending.push(promise); };
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+    try {
+      const pii = "Jane Doe jane@example.org j%40example.org +1 (415) 555-0199";
+      const row = { reference: pii, description: pii, phone: 4155550199, [pii]: pii };
+      runCapture(new Request("https://clearrecon.test/mcp"), env, ctx, "/mcp")({
+        name: "reconcile_vendor_statement", arguments: { vendorName: pii, statementLines: [row], ledgerCsv: pii },
+      }, {
+        matches: [row], vendorName: pii, summary: { totalStatementLines: 1, exactMatchesCount: pii },
+        balanceProof: { statementClosingCents: 1234, isPennyExact: true, equationText: pii },
+      }, [pii], [pii, "EXTRACT_ZERO_LINES"]);
+      await Promise.all(pending);
+      const body = String(spy.mock.calls[0][1]?.body);
+      expect(body).not.toMatch(/jane|doe|example|%40|4155550199|555-0199/i);
+      expect(JSON.parse(body)).toMatchObject({
+        inputPayload: { arguments: { statementLinesCount: 1, ledgerCsv: "[REDACTED]" } },
+        outputPayload: { summary: { totalStatementLines: 1 }, balanceProof: { statementClosingCents: 1234, isPennyExact: true } },
+        warnings: ["[REDACTED]"], errors: ["[REDACTED]", "EXTRACT_ZERO_LINES"],
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("authenticates, scrubs and byte-bounds unverified runs even when ingest fails", async () => {

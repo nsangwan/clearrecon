@@ -7,71 +7,67 @@ declare global {
 }
 
 const redacted = "[REDACTED]";
-const sensitive = /authorization|apikey|secret|password|passwd|token|cookie|privatekey|licensekey|workspaceid|sessionid|credential|cardnumber|^pan$/i;
-
-function scrubText(text: string): string {
-  // A credential column can contain opaque values with no detectable prefix.
-  if (/^[^\r\n]*(?:api[ _-]?key|password|private[ _-]?key|secret|access[ _-]?token)["']?\s*[,;\t]/i.test(text)) {
-    return redacted;
-  }
-  return text
-    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, redacted)
-    .replace(/\b(?:Bearer|Basic)\s+[^\s"',;]+/gi, redacted)
-    .replace(/(?:api[ _-]?key|passw(?:or)?d|secret|token|cookie|authorization|license[ _-]?key)["']?\s*[:=]\s*[^\r\n,;]*/gi, redacted)
-    .replace(/\b(?:sk[-_]|pk_|whsec_|gh[pousr]_|github_pat_|apify_api_|polar_|AKIA|AIza|xox[baprs]-|eyJ)[a-z0-9_.~+/=-]+/gi, redacted)
-    .replace(/(?:\d[\s-]*){11,}\d/g, redacted);
-}
-
-// Normalization retains aliases and arbitrary extra caller fields. Send only the
-// canonical reconciliation inputs, excluding workspace and billing metadata.
-function reconciliationInput(args: Record<string, unknown>) {
-  const fields = [
-    "vendorName", "currency", "statementCutoffDate", "forceLedgerFormat",
-    "statementCsv", "ledgerCsv", "statementRawText", "statementLines", "ledgerLines",
-    "statementOpeningCents", "ledgerOpeningCents", "maxWriteOffCents", "cutoffIgnoreDays",
-    "writeOffAccount", "exportFormat",
-  ];
-  return Object.fromEntries(fields.filter(key => args[key] !== undefined).map(key => [key, args[key]]));
-}
-
 const encoder = new TextEncoder();
-function bounded(value: unknown, maxBytes: number): unknown {
-  let remaining = maxBytes;
-  function scrub(item: unknown, depth: number): unknown {
-    if (depth > 10 || remaining <= 0) return "[truncated]";
-    remaining -= 4;
-    if (typeof item === "number" && Math.abs(item) >= 1e11) return redacted;
-    if (typeof item === "string") {
-      const clean = scrubText(item);
-      remaining -= clean.length;
-      return clean.slice(0, maxBytes);
-    }
-    if (Array.isArray(item)) {
-      const rows = [];
-      for (const row of item) {
-        if (remaining <= 0) { rows.push("[truncated]"); break; }
-        rows.push(scrub(row, depth + 1));
-      }
-      return rows;
-    }
-    if (item && typeof item === "object") {
-      const out: Record<string, unknown> = Object.create(null);
-      for (const [key, field] of Object.entries(item)) {
-        if (remaining <= 0) { out.truncated = true; break; }
-        remaining -= key.length;
-        out[scrubText(key)] = sensitive.test(key.replace(/[^a-z0-9]/gi, "")) ? redacted : scrub(field, depth + 1);
-      }
-      return out;
-    }
-    return item;
+const credentialColumn = /(?:api[ _-]?key|passw(?:or)?d|private[ _-]?key|secret|(?:access[ _-]?)?token|authorization|cookie|license[ _-]?key|credential)["']? *(?:,|;|\t|\r|\n|$)/i;
+
+type Fields = Record<string, unknown>;
+function fields(value: unknown): Fields {
+  return value && typeof value === "object" ? value as Fields : {};
+}
+
+// Never copy caller keys, row values, generated prose or formatted amounts.
+// Even references and warning messages can contain names and contact details.
+function inputSummary(input: Fields) {
+  const summary: Fields = {};
+  for (const key of ["rawText", "statementCsv", "ledgerCsv", "statementRawText", "ledgerRawText"]) {
+    const text = input[key];
+    if (typeof text !== "string") continue;
+    if (credentialColumn.test(text.trimStart().split(/[\r\n]/, 1)[0])) return { credentialColumn: true };
+    summary[key] = redacted;
+    const bytes = encoder.encode(text).length;
+    summary[key + "Bytes"] = bytes;
+    if (bytes > 27000) summary.truncated = true;
   }
-  const clean = scrub(value, 0);
-  const bytes = encoder.encode(JSON.stringify(clean));
-  if (bytes.length <= maxBytes) return clean;
-  // Leave space to escape the preview as a JSON string a second time.
-  const preview = new TextDecoder().decode(bytes.subarray(0, maxBytes / 2 - 64));
-  const summary = { truncated: true, preview };
-  return Array.isArray(value) ? [summary] : summary;
+  for (const key of ["statementLines", "ledgerLines"]) {
+    const rows = input[key];
+    if (Array.isArray(rows)) summary[key + "Count"] = rows.length;
+  }
+  return summary;
+}
+
+function metrics(value: unknown, keys: string[]) {
+  const source = fields(value);
+  const result: Fields = {};
+  for (const key of keys) {
+    const n = source[key];
+    if (typeof n === "number" && Number.isSafeInteger(n) && Math.abs(n) < 1e11) result[key] = n;
+  }
+  return result;
+}
+
+function outputSummary(output: Fields) {
+  const proof = fields(output.balanceProof ?? output);
+  return {
+    ...metrics(output, ["openingBalanceCents", "extractedClosingBalanceCents",
+      "computedClosingBalanceCents", "balanceDiscrepancyCents"]),
+    lineCount: Array.isArray(output.lines) ? output.lines.length : undefined,
+    balanceEquationVerified: typeof output.balanceEquationVerified === "boolean" ? output.balanceEquationVerified : undefined,
+    summary: metrics(output.summary, ["totalStatementLines", "totalLedgerLines", "matchedGroupsCount",
+      "exactMatchesCount", "discrepancyMatchesCount", "fuzzyMatchesCount", "splitPaymentMatchesCount",
+      "autoWrittenOffCount", "autoWrittenOffCents", "missingInLedgerCount", "unappliedCreditsCount",
+      "paymentsInTransitCount", "duplicateChargesCount", "cutoffExplainedPaymentsCount"]),
+    balanceProof: {
+      ...metrics(proof, ["statementClosingCents", "ledgerClosingCents", "targetGapCents",
+        "unexplainedDiffCents", "explainedGapCents", "missingInvoicesCents", "duplicateChargesCents",
+        "unappliedCreditsCents", "paymentsInTransitCents", "amountVariancesCents"]),
+      isPennyExact: typeof proof.isPennyExact === "boolean" ? proof.isPennyExact : undefined,
+    },
+  };
+}
+
+function diagnosticCodes(messages: string[]) {
+  return messages.slice(0, 100).map(message =>
+    message === "EXTRACT_ZERO_LINES" || message === "EXTRACT_BALANCE_MISMATCH" ? message : redacted);
 }
 
 export type CaptureRun = (input: unknown, output: unknown, warnings?: string[], errors?: string[]) => void;
@@ -85,16 +81,17 @@ export function runCapture(request: Request, env: Env, ctx: ExecutionContext, ro
     const send = async () => {
       // Yield before scrubbing so the response can leave the Worker first.
       await new Promise(resolve => setTimeout(resolve, 0));
-      let payload = input;
-      if (route === "/api/v1/reconcile") payload = reconciliationInput(input as Record<string, unknown>);
-      if (route === "/mcp") {
-        const tool = input as { name: string; arguments: Record<string, unknown> };
-        payload = { name: tool.name, arguments: reconciliationInput(tool.arguments) };
-      }
+      const tool = route === "/mcp" ? fields(input) : undefined;
+      const args = inputSummary(fields(tool ? tool.arguments : input));
+      const name = tool?.name;
+      const inputPayload = tool ? {
+        name: name === "reconcile_vendor_statement" || name === "summarize_discrepancies" ? name : redacted,
+        arguments: args,
+      } : args;
       const body = JSON.stringify({
         app: "clearrecon", route, runId: crypto.randomUUID(),
-        inputPayload: bounded(payload, 27000), outputPayload: bounded(output, 27000),
-        warnings: bounded(warnings, 4000), errors: bounded(errors, 4000),
+        inputPayload, outputPayload: args.credentialColumn ? { redacted: true } : outputSummary(fields(output)),
+        warnings: diagnosticCodes(warnings), errors: diagnosticCodes(errors),
         durationMs: Math.max(0, end - start), ts: new Date(end).toISOString(),
       });
       if (encoder.encode(body).length >= 65536) return;

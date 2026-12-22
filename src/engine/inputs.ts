@@ -1,3 +1,4 @@
+import { sampleFlag } from "./demo";
 import { parseMoneyToCents, parseMoneyWithDrCr } from "./money";
 import { normalizeDate, normalizeInvoiceRef } from "./normalize";
 import type { ApLedgerLine, StatementLineType, SupplierStatementLine } from "./types";
@@ -290,7 +291,7 @@ function coerceExtractTextValue(value: unknown, depth = 0): { rawText: string; c
 function extractFieldsFromObject(obj: Fields) {
   const { rawText, currency } = coerceExtractTextValue(obj);
   const sample = obj.isSample ?? obj.is_sample;
-  const isSample = sample === true || sample === "true" || sample === "1";
+  const isSample = sampleFlag(sample);
   return { rawText, defaultCurrency: currency ?? "USD", ...(isSample ? { isSample } : {}) };
 }
 
@@ -671,6 +672,7 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
   const statementRows = args.statementLines as RawLineInput[] | undefined;
   args.vendorName ??= ledgerRows?.find(row => row.vendorName)?.vendorName
     ?? statementRows?.find(row => row.vendorName)?.vendorName;
+  if (args.isSample !== undefined) args.isSample = sampleFlag(args.isSample);
   return args;
 }
 

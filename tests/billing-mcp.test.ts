@@ -69,6 +69,8 @@ it("shares the free statement across REST, reconciliation and inline summaries, 
   expect((await rpc(rows("A"))).result._meta.entitlement.freeReconsUsed).toBe(1);
   expect((await send("/api/v1/reconcile", rows("A"))).status).toBe(200);
   expect((await send("/api/v1/reconcile", rows("B"))).status).toBe(402);
+  expect((await send("/api/v1/reconcile", { ...rows("B"), isSample: "true" })).status).toBe(402);
+  expect((await rpc({ ...rows("B"), is_sample: "yes" })).error.code).toBe(-32002);
   expect((await rpc({ ...rows("B"), isSample: true }, { "X-PiStack-Internal": "1" }, summary)).error.code).toBe(-32002);
   const workspace = { metadata: { workspace_id: "ws_test" } };
   await event("order.created", workspace);

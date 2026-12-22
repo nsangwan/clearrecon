@@ -1,3 +1,4 @@
+import { internalQueryMarkers } from "../opsTelemetry";
 import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
 import { CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
@@ -1355,7 +1356,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             headers: {
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
-              ...(autoPreview === true || params.get('internal') === '1' ? { 'X-PiStack-Internal': '1' } : {}),
+              ...(autoPreview === true || internalRun ? { 'X-PiStack-Internal': '1' } : {}),
               ...(extractedSample ? { 'X-PiStack-Sample': '1' } : {}),
             },
             body: JSON.stringify({
@@ -1446,7 +1447,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           const resp = await fetch('/api/v1/extract-statement', {
             method: 'POST',
             headers: {
-              ...(params.get('internal') === '1' ? { 'X-PiStack-Internal': '1' } : {}),
+              ...(internalRun ? { 'X-PiStack-Internal': '1' } : {}),
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
             },
@@ -1499,7 +1500,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           const resp = await fetch('/api/v1/disputes', {
             method: 'POST',
             headers: {
-              ...(params.get('internal') === '1' ? { 'X-PiStack-Internal': '1' } : {}),
+              ...(internalRun ? { 'X-PiStack-Internal': '1' } : {}),
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
             },
@@ -1623,6 +1624,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       }
 
       const params = new URLSearchParams(location.search);
+      const internalRun = ${JSON.stringify(internalQueryMarkers)}.some(name => params.getAll(name).includes("1"));
       const activatedKey = 'clearrecon_activated_' + workspaceId;
       if (localStorage.getItem(activatedKey) === '1') {
         const initialPlan = elEntitlement.textContent;

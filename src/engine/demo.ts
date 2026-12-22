@@ -100,16 +100,21 @@ export const DEMO_LEDGERS = {
   zoho: { format: "ZOHO_BOOKS", csv: DEMO_ZOHO_LEDGER_CSV, label: "Zoho Books" },
 };
 
+export function sampleFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === "true" || value === "1" || value === "yes";
+}
+
 // A one-sided reconciliation can also consist entirely of sample data.
 export function isSampleInput(input: {
   isSample?: unknown;
+  is_sample?: unknown;
   statementLines?: unknown;
   ledgerLines?: unknown;
   statementCsv?: unknown;
   statementRawText?: unknown;
   ledgerCsv?: unknown;
 }): boolean {
-  if (input.isSample === true) return true;
+  if (sampleFlag(input.isSample ?? input.is_sample)) return true;
   if (Array.isArray(input.statementLines) && input.statementLines.length) return false;
   if (Array.isArray(input.ledgerLines) && input.ledgerLines.length) return false;
   const normalize = (value: unknown) =>
