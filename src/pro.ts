@@ -58,7 +58,7 @@ export function proUpgrade(
     plan: "ClearRecon Pro ($49/mo)",
     deliverables: [
       "Unlimited monthly vendor reconciliations, batch CSV/PDF imports and ERP CSV exports",
-      "75,000 monthly Workers AI PDF extraction tokens",
+      "Up to 150 monthly PDF & email vendor statement extractions",
       "Shareable vendor dispute packets (/dispute/:token) and saved vendor write-off rules",
       "Google Sheets add-on and hosted MCP endpoint",
     ],

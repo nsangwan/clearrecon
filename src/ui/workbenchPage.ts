@@ -694,7 +694,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         <span class="brand-mark" aria-hidden="true">¢=</span>
         <span>
           <span class="brand-title">ClearRecon</span>
-          <span class="brand-sub">Deterministic Supplier Statement &amp; AP Reconciliation Workbench</span>
+          <span class="brand-sub">Supplier Statement &amp; AP Balance Reconciliation</span>
         </span>
       </a>
       <nav class="topnav" aria-label="Primary product navigation">
@@ -714,7 +714,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <div class="hero-copy">
         <h1 id="workbench-heading">${title}</h1>
         <p>${description}</p>
-        <p>AP teams and accountants get a penny-exact closing balance proof in 5 passes. Match vendor statements to TallyPrime, Xero, QuickBooks or Zoho Books ledgers and share a dispute packet at <code>/dispute/:token</code>.</p>
+        <p>Match supplier statements against TallyPrime, Xero, QuickBooks, or Zoho Books ledgers, explain every penny of the closing balance gap, and share a missing-invoice request link with your vendor.</p>
       </div>
       <div class="samples" aria-label="One-click examples" role="group">
         ${Object.entries(DEMO_LEDGERS).map(([key, ledger]) =>
@@ -745,7 +745,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <span id="license-status" role="status"></span>
     </details>
 
-    <section class="meta-strip" aria-label="Reconciliation context settings">
+    <details style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:0.85rem 1rem;"><summary style="cursor:pointer;font-weight:600;font-size:0.88rem;">Optional: Supplier name, currency, cutoff date &amp; ERP format (auto-detected)</summary><section class="meta-strip" style="margin-block-start:0.85rem;" aria-label="Reconciliation context settings">
       <div class="field">
         <label for="vendor-name-input">Supplier name for rule lookup &amp; dispute packet</label>
         <input id="vendor-name-input" type="text" value="DHL Express Global" placeholder="e.g. DHL Express Global">
@@ -761,7 +761,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           <option value="AUD">AUD (A$) — Australian Dollar</option>
           <option value="CAD">CAD (C$) — Canadian Dollar</option>
         </select>
-        <span class="field-hint">Used across integer-cent balance proof and ERP CSV adjustment exports.</span>
+        <span class="field-hint">Used across exact-cent balance check and ERP CSV adjustment exports.</span>
       </div>
       <div class="field">
         <label for="cutoff-date-input">Statement cutoff date for payment-in-transit window</label>
@@ -780,7 +780,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </select>
         <span class="field-hint">Automatically recognizes Dr/Cr polarity in Tally, ACCPAY in Xero, and QBO bills.</span>
       </div>
-    </section>
+    </section></details>
 
     <section class="split-workbench" aria-label="Supplier statement and AP ledger input panes">
       <div class="pane">
@@ -789,9 +789,12 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             <h2>1. Supplier Statement Lines (CSV, TSV, or Extracted PDF Text)</h2>
             <p>Paste tabular vendor statement rows, or extract lines from raw PDF/OCR/email text.</p>
           </div>
-          <button type="button" id="btn-open-extractor" class="btn" command="show-modal" commandfor="raw-extract-dialog">
-            Paste raw PDF or email statement text — extracts typed lines and verifies totals
-          </button>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <label class="btn" style="cursor:pointer;">Upload CSV / TSV<input type="file" id="stmt-file-picker" accept=".csv,.tsv,.txt" hidden></label>
+            <button type="button" id="btn-open-extractor" class="btn" command="show-modal" commandfor="raw-extract-dialog">
+              Paste PDF / email text
+            </button>
+          </div>
         </div>
         <div class="field">
           <label for="statement-csv-input">Supplier statement CSV or tab-separated rows to reconcile</label>
@@ -805,7 +808,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             <h2>2. AP Ledger Export (Xero, QuickBooks, Tally, Zoho Books, or Sheets)</h2>
             <p>Paste your accounting export or copy-paste cells directly from Google Sheets.</p>
           </div>
-          <span id="detected-format-badge" class="tag tag-blue">Detected format: Waiting for reconciliation run</span>
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+            <label class="btn" style="cursor:pointer;">Upload ERP CSV<input type="file" id="ledger-file-picker" accept=".csv,.tsv,.txt" hidden></label>
+            <span id="detected-format-badge" class="tag tag-blue">Format: Auto-detect</span>
+          </div>
         </div>
         <div class="field">
           <label for="ledger-csv-input">Accounts Payable ledger CSV or Google Sheets rows to compare against vendor statement</label>
@@ -817,7 +823,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
     <section class="action-dock" aria-label="Reconciliation execution and export controls">
       <div style="display:flex; flex-wrap:wrap; gap:0.7rem;">
         <button type="button" id="btn-run-reconcile" class="btn btn-primary">
-          Run 5-pass penny-exact reconciliation — matches lines and proves the closing balance gap
+          Reconcile statement &amp; prove closing balance
         </button>
         <button type="button" id="btn-create-dispute" class="btn" disabled>
           Create shareable supplier dispute packet — generates a read-only vendor link for missing PDFs
@@ -844,7 +850,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
     <section id="proof-section" class="proof-card" hidden aria-labelledby="proof-heading">
       <div class="proof-header">
         <div>
-          <h2 id="proof-heading" style="margin:0; font-size:1.08rem;">Deterministic Penny-Exact Balance Proof</h2>
+          <h2 id="proof-heading" style="margin:0; font-size:1.08rem;">Closing Balance Proof</h2>
           <p id="proof-subtitle" style="margin:0.15rem 0 0; font-size:0.83rem; color:var(--ink-muted);"></p>
         </div>
         <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.55rem;">
@@ -865,10 +871,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           Unmatched Exceptions &amp; Missing Invoices (<span id="count-exceptions">0</span>)
         </button>
         <button type="button" role="tab" id="tab-matches" aria-selected="false">
-          Matched Lines Across Passes 1–4 (<span id="count-matches">0</span>)
+          Matched Transactions (<span id="count-matches">0</span>)
         </button>
         <button type="button" role="tab" id="tab-copilot" aria-selected="false">
-          AI Exception Co-Pilot &amp; Learned Vendor Rules (<span id="count-rules">0</span>)
+          Exception Q&amp;A &amp; Saved Vendor Rules (<span id="count-rules">0</span>)
         </button>
       </div>
 
@@ -903,7 +909,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           </div>
           <div id="matches-table-wrap" tabindex="0" role="region" aria-labelledby="matches-caption" class="table-wrapper" hidden>
             <table>
-              <caption id="matches-caption">Deterministic multi-pass matches linking vendor statement lines to AP ledger records</caption>
+              <caption id="matches-caption">Matched transactions linking vendor statement lines to AP ledger records</caption>
               <thead>
                 <tr>
                   <th scope="col">Statement Ref(s)</th>
@@ -926,7 +932,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           <div class="copilot-grid">
             <div>
               <h3 style="margin:0 0 0.25rem; font-size:0.98rem;">Ask why a vendor balance is off, or teach ClearRecon a permanent vendor rule</h3>
-              <p style="margin:0 0 0.65rem; font-size:0.82rem; color:var(--ink-muted);">Rules are saved in your workspace SQLite Durable Object and immediately re-run the deterministic engine.</p>
+              <p style="margin:0 0 0.65rem; font-size:0.82rem; color:var(--ink-muted);">Rules save to your workspace and immediately re-run your statement match.</p>
               <div class="prompt-chips">
                 <button type="button" class="btn" data-chip="Why is DHL Express Global off by $2,582.50?">
                   Ask: “Why is DHL off by $2,582.50?” — breaks down every penny of the reconciliation gap
@@ -942,16 +948,16 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
                 <label for="chat-input" style="position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip:rect(0,0,0,0);">Ask an exception question or enter a vendor tolerance rule</label>
                 <input id="chat-input" type="text" style="flex:1; padding:0.58rem 0.75rem; border-radius:7px; border:1px solid var(--border-strong); font-size:0.88rem;" placeholder="e.g. For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges...">
                 <button type="submit" id="btn-send-chat" class="btn btn-primary">
-                  Send to Co-Pilot — explains gap or saves vendor rule &amp; re-reconciles
+                  Ask or save vendor rule
                 </button>
               </form>
             </div>
 
             <div>
-              <h3 style="margin:0 0 0.35rem; font-size:0.98rem;">Saved Workspace Vendor Rules (SQLite DO)</h3>
+              <h3 style="margin:0 0 0.35rem; font-size:0.98rem;">Saved Vendor Rules</h3>
               <p style="margin:0 0 0.65rem; font-size:0.81rem; color:var(--ink-muted);">Automatically applied whenever you reconcile statements from matching suppliers.</p>
               <div id="rules-list" style="display:grid; gap:0.6rem;">
-                <div class="status-banner">No learned vendor rules saved yet — teach a wire-fee write-off or statement cutoff rule in the Co-Pilot chat to persist it for future month-end closes.</div>
+                <div class="status-banner">No learned vendor rules saved yet — teach a wire-fee write-off or statement cutoff rule in Exception Q&A to persist it for future month-end closes.</div>
               </div>
             </div>
           </div>
@@ -964,7 +970,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
   <dialog id="raw-extract-dialog" closedby="any" aria-labelledby="raw-extract-title">
     <div class="dialog-body">
       <h1 id="raw-extract-title">Extract Structured Lines from Raw PDF, OCR, or Email Statement Text</h1>
-      <p style="margin:0; font-size:0.86rem; color:var(--ink-muted);">Paste messy text copied from a supplier PDF or email. ClearRecon runs Cloudflare Workers AI (with deterministic tabular/regex fallback) and checks that Opening Balance + Extracted Lines == Closing Balance to the exact cent.</p>
+      <p style="margin:0; font-size:0.86rem; color:var(--ink-muted);">Paste messy text copied from a supplier PDF or email. ClearRecon extracts tabular lines and checks that Opening Balance + Extracted Lines = Closing Balance to the exact cent.</p>
       <div class="field">
         <label for="raw-statement-textarea">Unstructured supplier statement text to parse and balance-verify</label>
         <textarea id="raw-statement-textarea" style="min-block-size:230px;" spellcheck="false"></textarea>
@@ -1008,7 +1014,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           Open live supplier dispute packet in new tab to preview what the vendor sees
         </a>
         <form method="dialog" style="margin:0;">
-          <button value="close" class="btn" autofocus>Return to reconciliation workbench</button>
+          <button value="close" class="btn" autofocus>Return to reconciliation</button>
         </form>
       </div>
     </div>
@@ -1016,7 +1022,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
   <footer>
     <div>
-      <strong>ClearRecon by <a href="https://pistacks.com">PiStack</a></strong> — Deterministic Integer-Cent AP &amp; Supplier Statement Reconciliation on Cloudflare Workers &amp; SQLite Durable Objects.
+      <strong>ClearRecon by <a href="https://hub.pistacks.com">PiStack</a></strong> — Supplier Statement &amp; Accounts Payable Balance Reconciliation.
     </div>
     <div style="display:flex; gap:0.95rem; flex-wrap:wrap;">
       <a href="/tally-vendor-reconciliation">TallyPrime</a>
@@ -1025,8 +1031,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <a href="/google-sheets-addon">Google Sheets Add-on</a>
       <a href="/pricing">Pricing</a>
       ${DIAGNOSTICS.map(page => `<a href="${page.path}">${page.title}</a>`).join("")}
-      <a href="/llms.txt">llms.txt</a>
-      <a href="/privacy">Privacy</a>
+            <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
       <a href="/support">Support</a>
     </div>
@@ -1072,6 +1077,18 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         location.assign('/?import=1' + (internalRun ? '&internal=1' : ''));
       });
       for (const input of [elStmt, elLedger]) input.addEventListener('input', () => { useOwn.hidden = true; });
+      for (const [pickerId, targetEl] of [['stmt-file-picker', elStmt], ['ledger-file-picker', elLedger]]) {
+        const picker = document.getElementById(pickerId);
+        if (picker && targetEl) {
+          picker.addEventListener('change', async () => {
+            const f = picker.files && picker.files[0];
+            if (!f) return;
+            targetEl.value = await f.text();
+            useOwn.hidden = true;
+            setStatus('Loaded ' + f.name + ' (' + targetEl.value.split(/\r?\n/).filter(Boolean).length + ' lines). Click Reconcile statement below.');
+          });
+        }
+      }
 
       function setStatus(msg, tone = 'neutral') {
         elStatus.textContent = msg;
@@ -1216,7 +1233,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       function renderEntitlement(ent) {
         if (!ent) return;
         if (ent.plan === 'PRO') {
-          elEntitlement.textContent = 'PRO Plan Active • AI Tokens ' + ent.monthlyAiTokensUsed + '/' + ent.monthlyAiTokenCap;
+          elEntitlement.textContent = 'PRO Plan Active';
         } else {
           const rem = Math.max(0, ent.freeReconsLimit - ent.freeReconsUsed);
           elEntitlement.textContent = 'FREE Tier (' + rem + ' free custom statement left) • Pro $49/mo';
@@ -1227,7 +1244,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         document.getElementById('count-rules').textContent = String((rules || []).length);
         const box = document.getElementById('rules-list');
         if (!rules || rules.length === 0) {
-          box.innerHTML = '<div class="status-banner">No learned vendor rules saved yet — teach a wire-fee write-off or statement cutoff rule in the Co-Pilot chat to persist it for future month-end closes.</div>';
+          box.innerHTML = '<div class="status-banner">No learned vendor rules saved yet — teach a wire-fee write-off or statement cutoff rule in Exception Q&A to persist it for future month-end closes.</div>';
           return;
         }
         box.innerHTML = rules.map((r) => {

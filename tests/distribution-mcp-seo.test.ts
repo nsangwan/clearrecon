@@ -102,7 +102,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(html).toContain(`rel="canonical" href="${url}"`);
     expect(html).toContain(`href="${CLEARRECON_CANONICAL_ORIGIN}/checkout/pro" data-upgrade-cta="post-recon-result"`);
     expect(html).toContain('id="result-pro" hidden');
-    expect(html).toContain("75,000 monthly Workers AI");
+    expect(html).toContain("150 monthly PDF");
     const boot = JSON.parse(html.match(/id="clearrecon-bootstrap" type="application\/json">(.*?)<\/script>/)![1]);
     expect(boot.preset).toBe(preset);
     expect(boot.ledgers[preset].format).toBe(format);
