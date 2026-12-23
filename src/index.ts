@@ -483,9 +483,9 @@ const router = {
           const upgrade = proUpgrade(env);
           const repairHint = {
             rule: "MISSING_RAW_TEXT",
-            acceptedFields: ["rawText", "raw_text", "text", "statementText", "statement", "content", "body", "csv", "csvText", "lines", "input", "data"],
+            acceptedFields: ["rawText", "raw_text", "text", "statementText", "statement", "content", "body", "csv", "csvText", "lines", "rows", "transactions", "input", "data", "payload"],
             missingOrInvalidFields: ["rawText"],
-            recommendedAction: "Send nonempty statement text in rawText, or send the text directly with Content-Type: text/plain.",
+            recommendedAction: "Send nonempty statement text in rawText or directly as text/plain. For rows, transactions or lines use an array of text lines. Send structured rows to /api/v1/reconcile.",
             minimalExample: example,
             checkoutUrl: upgrade.checkoutUrl,
             wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
@@ -553,31 +553,26 @@ const router = {
           statementLines: [{ reference: "INV-1001", amount: "1250.00" }],
           ledgerLines: [{ reference: "INV-1001", amount: "1250.00" }],
         };
+        function invalidReconciliation(error: string) {
+          const upgrade = proUpgrade(env);
+          return jsonResponse({
+            ok: false, error, example: reconcileExample, proUpgrade: upgrade,
+            repairHint: {
+              rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample,
+              checkoutUrl: upgrade.checkoutUrl, wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
+              wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+            },
+          }, 400);
+        }
         const parsedReq = parseReconcileRequestBody(rawBody, contentType);
         if (!parsedReq.ok) {
-          return jsonResponse(
-            {
-              ok: false,
-              error: parsedReq.error,
-              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
-              example: reconcileExample,
-            },
-            400
-          );
+          return invalidReconciliation(parsedReq.error);
         }
         let normalized;
         try {
           normalized = normalizeReconciliationArgs(unwrapToolArgs(parsedReq.rawObj));
         } catch {
-          return jsonResponse(
-            {
-              ok: false,
-              error: "Invalid JSON or reconciliation rows. Supply statement and ledger rows with a reference and nonzero amount.",
-              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
-              example: reconcileExample,
-            },
-            400
-          );
+          return invalidReconciliation("Invalid JSON or reconciliation rows. Supply statement and ledger rows with a reference and nonzero amount.");
         }
         const body = normalized as {
           vendorName?: unknown;
@@ -677,15 +672,7 @@ const router = {
           checkBothSides(body, statementLines.length, ledgerLines.length);
         } catch (error) {
           if (error instanceof ImportError) throw error;
-          return jsonResponse(
-            {
-              ok: false,
-              error: "Invalid reconciliation row data. Ensure each row has a valid decimal amount, amountCents, or debit/credit value.",
-              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
-              example: reconcileExample,
-            },
-            400
-          );
+          return invalidReconciliation("Invalid reconciliation row data. Ensure each row has a valid decimal amount, amountCents, or debit/credit value.");
         }
 
         if (statementLines.length === 0 && ledgerLines.length === 0) {
@@ -697,16 +684,7 @@ const router = {
             rule: "PARSE_EMPTY_LINES",
             message: "No valid statement or AP ledger lines parsed.",
           });
-          return jsonResponse(
-            {
-              ok: false,
-              error:
-                'No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays. Example: {"isSample":true,"statementLines":[{"reference":"INV-1001","amount":"1250.00"}],"ledgerLines":[{"reference":"INV-1001","amount":"1250.00"}]}',
-              repairHint: { rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample },
-              example: reconcileExample,
-            },
-            400
-          );
+          return invalidReconciliation('No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays. Example: {"isSample":true,"statementLines":[{"reference":"INV-1001","amount":"1250.00"}],"ledgerLines":[{"reference":"INV-1001","amount":"1250.00"}]}');
         }
 
         const vendorName =
@@ -1127,8 +1105,17 @@ const router = {
       return jsonResponse({ ok: false, error: `Route not found: ${method} ${pathname}` }, 404);
     } catch (error) {
       if (error instanceof ImportError) {
-        return jsonResponse({ ok: false, error: error.message,
-          repairHint: { rule: "INVALID_STATEMENT", recommendedAction: error.message } }, 400);
+        const upgrade = proUpgrade(env);
+        const csv = "Date,Reference,Amount\n2026-03-31,INV-1001,1250.00";
+        return jsonResponse({ ok: false, error: error.message, proUpgrade: upgrade,
+          repairHint: {
+            rule: "INVALID_STATEMENT", recommendedAction: error.message,
+            minimalExample: pathname === "/api/v1/extract-statement"
+              ? { rawText: csv, isSample: true } : { statementCsv: csv, ledgerCsv: csv, isSample: true },
+            checkoutUrl: upgrade.checkoutUrl,
+            wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
+            wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+          } }, 400);
       }
       if (error instanceof PayloadTooLargeError) {
         return jsonResponse({ ok: false, error: error.message }, 413);

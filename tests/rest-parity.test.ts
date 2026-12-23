@@ -61,6 +61,16 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     expect(json.result.balanceProof).toMatchObject({ statementClosingCents: 45000, ledgerClosingCents: 0 });
   });
 
+  it.each(["{}", "{", '{"rows":[{"amountCents":1.5}]}'])("includes upgrade links on invalid input %s", async body => {
+    const { status, json } = await postRest("/api/v1/reconcile", body);
+    expect(status).toBe(400);
+    expect(json.repairHint).toMatchObject({
+      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
+      wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead",
+    });
+  });
+
   it("rejects wrapped rows without amounts", async () => {
     const { status } = await postRest("/api/v1/reconcile", JSON.stringify({ input: [{ reference: "INV-1" }] }));
     expect(status).toBe(400);
@@ -335,7 +345,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
 describe("REST /api/v1/extract-statement parity and edge cases", () => {
   const sampleLine = "2026-03-31 INV-3001 750.00";
 
-  it.each(["rawText", "raw_text", "text", "statementText", "statement", "content", "body", "csv", "lines", "input", "data", "params", "args", "arguments"])(
+  it.each(["rawText", "raw_text", "text", "statementText", "statement", "content", "body", "csv", "lines", "rows", "transactions", "input", "data", "params", "args", "arguments"])(
     "reads nested %s with outer currency and empty sibling", key => {
       const body = { rawText: "", currency: "EUR", input: { data: { [key]: JSON.stringify([sampleLine]) } } };
       expect(parseExtractStatementBody(JSON.stringify(body), "application/json"))
@@ -343,7 +353,26 @@ describe("REST /api/v1/extract-statement parity and edge cases", () => {
     }
   );
 
-  it.each(["{}", "[]", '""', "null", '{"lines":"[]"}', '{"data":{"constructor":{"text":"x"}}}'])(
+  it.each(["text/plain", "application/x-www-form-urlencoded", "application/octet-stream", "application/json"])(
+    "recovers encoded text rows under %s", async type => {
+      const body = JSON.stringify({ payload: JSON.stringify({ transactions: [sampleLine] }) });
+      const res = await postRest("/api/v1/extract-statement", body, { "Content-Type": type });
+      expect(res.json.extracted.lines).toMatchObject([{ payableDeltaCents: 75000 }]);
+    }
+  );
+
+  it("repairs invalid imports with a runnable example and canonical links", async () => {
+    const { status, json } = await postRest("/api/v1/extract-statement", JSON.stringify({ csv: "Reference,Amount\nINV,unknown" }));
+    expect(status).toBe(400);
+    expect(json.repairHint).toMatchObject({
+      rule: "INVALID_STATEMENT", checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
+      wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead",
+    });
+    expect((await postRest("/api/v1/extract-statement", JSON.stringify(json.repairHint.minimalExample))).status).toBe(200);
+  });
+
+  it.each(['{"rows":[{"reference":"INV"}]}', '{"transactions":[]}', "{}", "[]", '""', "null", '{"lines":"[]"}', '{"data":{"constructor":{"text":"x"}}}'])(
     "rejects text/plain probe %s before workspace access", async body => {
       const getByName = vi.fn();
       const res = await worker.fetch(new Request("https://clearrecon.pistacks.com/api/v1/extract-statement", {

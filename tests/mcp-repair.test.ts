@@ -21,6 +21,49 @@ describe("MCP input repair", () => {
   const fields = ["statementCsv | statementRawText | statementLines", "ledgerCsv | ledgerLines"];
 
   const rows = [{ reference: "INV-1", amountCents: 7319 }];
+  it.each([
+    { rows: [], transactions: rows, ledger: rows },
+    { statementLines: "[]", transactions: { statement: rows, ledger: rows } },
+    { lines: { rows: [], transactions: rows }, ledger: rows },
+    { lines: {}, csv: "Reference,Amount\nINV-1,73.19", ledger: rows },
+    { input: {}, payload: { statement: rows, ledger: rows } },
+    { input: "{}", payload: rows, ledger: rows },
+    { rows: {}, transactions: rows, ledger: rows },
+    { rows: [], payload: { rows, ledger: rows } },
+    { rows: "[]", transactions: JSON.stringify({ statement: rows, ledger: rows }) },
+    { payload: { lines: { statement: rows, ledger: rows } } },
+    { lines: { transactions: rows }, ledger: rows },
+  ])("keeps both sides of %j", async args => {
+    const { body } = await call(reconcile, JSON.stringify(args));
+    expect(body.result.structuredContent.matches).toHaveLength(1);
+    expect(body.result.structuredContent.balanceProof).toMatchObject({ statementClosingCents: 7319, ledgerClosingCents: 7319 });
+  });
+
+  it("rejects an incomplete second row behind an empty alias", async () => {
+    const { body } = await call(reconcile, { rows: [], transactions: [...rows, { reference: "INV-2" }], ledger: rows });
+    expect(body.error.code).toBe(-32602);
+    const nested = await call(reconcile, { statementLines: "[]", transactions: {
+      statement: [{ reference: "INV-2" }], ledger: rows,
+    } });
+    expect(nested.body.error.code).toBe(-32602);
+  });
+
+  it.each(["", "{}"])("repairs invalid envelope %j with a runnable request", async body => {
+    const post = (text: string) => handleClearReconMcpPost(new Request("https://clearrecon.test/mcp", {
+      method: "POST", body: text,
+    }), {} as Env);
+    const res = await post(body);
+    expect(res.status).toBe(400);
+    const hint = JSON.parse(JSON.stringify(res.body)).error.data.repairHint;
+    expect(hint).toMatchObject({
+      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
+    });
+    for (const text of [JSON.stringify(hint.minimalExample), JSON.stringify(JSON.stringify(hint.minimalExample))]) {
+      expect((await post(text)).body).toMatchObject({ result: { isError: false } });
+    }
+  });
+
   it.each([{ lines: rows }, { input: rows }, { data: { csv: "Date,Reference,Amount\n2026-03-31,INV-1,73.19" } }]
     .map(args => ({ args })))("recovers statement input $args", async ({ args }) => {
     const { body } = await call(reconcile, args);

@@ -76,7 +76,7 @@ const shorthand = Object.entries(sideAliases).flatMap(([side, names]) =>
 );
 
 const RECONCILIATION_INPUTS = {
-  lines: { type: ["array", "string"], description: "Statement rows or CSV lines when no explicit statement is supplied." },
+  lines: { type: ["array", "string", "object"], description: "Statement rows or CSV lines when no explicit statement is supplied." },
   csv: { type: ["string", "array"], description: "Statement CSV text or lines when no explicit statement is supplied." },
   statementOpening: { type: ["string", "number"], description: "Supplier opening balance in decimal units, e.g. 50.00. statementOpeningCents takes precedence." },
   ledgerOpening: { type: ["string", "number"], description: "AP opening balance in decimal units, e.g. 50.00. ledgerOpeningCents takes precedence." },
@@ -103,7 +103,7 @@ const RECONCILIATION_INPUTS = {
   },
   ...Object.fromEntries(shorthand),
   rows: { type: ["array", "string", "object"], description: "Statement rows, ledger rows if a statement is supplied, or an object containing both statement and ledger." },
-  transactions: { type: ["array", "string"], description: "Alias for rows." },
+  transactions: { type: ["array", "string", "object"], description: "Alias for rows." },
   ledgerRawText: { type: "string", description: "AP text, e.g. 2026-03-31 INV-42 125.00 Cr. Used when ledgerCsv is empty." },
   isSample: {
     type: "boolean",
@@ -353,6 +353,7 @@ function invalidToolInput(
     minimalExample: exampleArgs,
     checkoutUrl: upgrade.checkoutUrl,
     wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
+    wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
   };
   const message = [
     `Invalid params. ${repairHint.recommendedAction}`,
@@ -540,30 +541,32 @@ export async function handleClearReconMcpPost(
     };
   }
 
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(bodyRead.text) as Record<string, unknown>;
-  } catch {
-    return {
-      status: 400,
-      body: {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: "Parse error: invalid JSON body." },
-      },
-    };
-  }
-
+  const decoded = parseJsonBounded(bodyRead.text);
+  const payload = decoded.ok ? decoded.value as Record<string, unknown> : undefined;
   const rpcId = payload?.id ?? null;
   const method = typeof payload?.method === "string" ? payload.method : "";
 
   if (payload?.jsonrpc !== "2.0" || !method) {
+    const upgrade = proUpgrade(env);
+    const repairHint = {
+      rule: decoded.ok ? "INVALID_REQUEST" : "INVALID_JSON",
+      recommendedAction: "Send a JSON-RPC 2.0 request with method, id and params.",
+      minimalExample: { jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "reconcile_vendor_statement", arguments: exampleArgs } },
+      checkoutUrl: upgrade.checkoutUrl,
+      wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
+      wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+    };
     return {
       status: 400,
       body: {
         jsonrpc: "2.0",
         id: rpcId,
-        error: { code: -32600, message: "Invalid Request: expected JSON-RPC 2.0 envelope." },
+        error: {
+          code: decoded.ok ? -32600 : -32700,
+          message: decoded.ok ? "Invalid Request: expected JSON-RPC 2.0 envelope." : "Parse error: invalid JSON body.",
+          data: { repairHint, proUpgrade: upgrade },
+        },
       },
     };
   }

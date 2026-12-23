@@ -146,7 +146,7 @@ const NORMALIZED_INPUT_KEY_MAP: Record<string, string> = (() => {
       map[normalizeFieldKey(name)] ??= name;
     }
   }
-  for (const base of ["currency", "rows", "transactions", "sessionId", "isDemo"]) {
+  for (const base of ["currency", "rows", "transactions", "lines", "sessionId", "isDemo"]) {
     map[normalizeFieldKey(base)] = base;
   }
   return map;
@@ -189,14 +189,14 @@ export function unwrapToolArgs(args: Record<string, unknown>): Record<string, un
     for (const key of TOOL_ARG_WRAPPERS) {
       if (!Object.hasOwn(current, key)) continue;
       const candidate = current[key];
-      if (isPlainObject(candidate)) {
+      if (isPlainObject(candidate) && Object.keys(candidate).length) {
         nextLayer = candidate;
         unwrappedKey = key;
         break;
       }
       if (typeof candidate === "string" && /^\s*[\{"]/.test(candidate)) {
         const parsed = parseJsonBounded(candidate);
-        if (parsed.ok && isPlainObject(parsed.value)) {
+        if (parsed.ok && isPlainObject(parsed.value) && Object.keys(parsed.value).length) {
           nextLayer = parsed.value;
           unwrappedKey = key;
           break;
@@ -206,6 +206,12 @@ export function unwrapToolArgs(args: Record<string, unknown>): Record<string, un
 
     for (const [key, value] of Object.entries(current)) {
       if (UNSAFE_KEYS.has(key) || key === unwrappedKey) continue;
+      if (TOOL_ARG_WRAPPERS.some(name => key === name)) {
+        const wrapper = tryJsonRows(value) ?? value;
+        if (!hasInput(wrapper) || (isPlainObject(wrapper) && !Object.keys(wrapper).length)) continue;
+      }
+      const field = NORMALIZED_INPUT_KEY_MAP[normalizeFieldKey(key)];
+      if (ROW_INPUT_FIELDS.has(field) && !hasRowInput(value)) continue;
       fields[key] ??= value;
     }
 
@@ -228,7 +234,7 @@ const EXTRACT_TEXT_KEYS = [
   "extractedText", "extracted_text", "csv", "tsv", "body",
   "document", "documentText", "document_text",
   "ocrText", "ocr_text", "ocr", "pdfText", "pdf_text", "emailText", "email_text", "email",
-  "lines", "raw", "markdown", "data", "payload", "input", "params", "arguments", "args",
+  "lines", "rows", "transactions", "raw", "markdown", "data", "payload", "input", "params", "arguments", "args",
 ] as const;
 
 const EXACT_EXTRACT_TEXT_KEYS = new Set<string>(EXTRACT_TEXT_KEYS);
@@ -447,18 +453,30 @@ function looksLikeSingleRowObject(wrapper: Fields): boolean {
   return false;
 }
 
+// Only skip empty containers during source selection. Never filter individual rows or money.
+const ROW_INPUT_FIELDS = new Set([
+  "rows", "transactions", "lines", ...Object.values(sideAliases).flat(),
+  "statementLines", "statementCsv", "statementRawText", "ledgerLines", "ledgerCsv", "ledgerRawText",
+]);
+
+function hasRowInput(value: unknown) {
+  return hasInput(tryJsonRows(value) ?? value);
+}
+
 function unwrapRows(value: unknown, depth = 0): unknown {
   if (depth >= MAX_UNWRAP_DEPTH) return value;
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const wrapper = value as Fields;
+    let emptyWrapper = false;
     for (const key of ROW_WRAPPER_KEYS) {
-      if (Object.hasOwn(wrapper, key) && wrapper[key] != null) {
-        return unwrapRows(wrapper[key], depth + 1);
-      }
+      if (!Object.hasOwn(wrapper, key)) continue;
+      if (hasRowInput(wrapper[key])) return unwrapRows(wrapper[key], depth + 1);
+      emptyWrapper = true;
     }
     if (looksLikeSingleRowObject(wrapper)) {
       return [wrapper];
     }
+    if (emptyWrapper) return [];
     throw new TypeError("Expected a row wrapper");
   }
   return value;
@@ -540,16 +558,22 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
   }
   // A rows envelope may contain both sides. Only copy recognized side fields,
   // and never replace an explicit outer side or promote nested options.
-  const nested = tryJsonRows(args.rows) ?? args.rows;
+  for (const key of ["rows", "transactions", "lines"]) {
+    const value = tryJsonRows(args[key]) ?? args[key];
+    if (!hasInput(value) || (isPlainObject(value) && !Object.keys(value).length)) delete args[key];
+    else args[key] = value;
+  }
+  const envelope = args.rows != null ? "rows" : args.transactions != null ? "transactions" : "lines";
+  const nested = args[envelope];
   if (isPlainObject(nested)) {
     for (const [side, names] of Object.entries(sideAliases)) {
       const keys = [side + "Lines", side + "Csv", side + "RawText", ...names];
-      const supplied = keys.some(key => args[key] != null);
+      const supplied = keys.some(key => hasRowInput(args[key]));
       for (const [key, value] of Object.entries(nested)) {
         const field = NORMALIZED_INPUT_KEY_MAP[normalizeFieldKey(key)];
         if (!keys.includes(field)) continue;
-        delete args.rows;
-        if (!supplied) args[field] ??= value;
+        delete args[envelope];
+        if (!supplied && hasRowInput(value) && !hasRowInput(args[field])) args[field] = value;
       }
     }
   }
@@ -583,7 +607,7 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
   }
   // Bare statement wrappers never override an explicit side or become a second ledger.
   if (![args.statementLines, args.statementCsv, args.statementRawText].some(hasInput)) {
-    const bare = [args.lines, args.csv, args.input, args.data, args.payload, args.body]
+    const bare = args.lines ?? [args.csv, args.input, args.data, args.payload, args.body]
       .find(value => hasInput(value) && (Array.isArray(value) || typeof value === "string"));
     if (bare !== undefined) args.statementLines = bare;
   }
