@@ -178,7 +178,7 @@ export const CLEARRECON_MCP_TOOLS = [
     name: "reconcile_vendor_statement",
     ...readOnlyTool("Reconcile Vendor Statement"),
     description:
-      "Runs ClearRecon's 100% deterministic 5-pass integer-cent reconciliation engine comparing a supplier statement (CSV/TSV, unstructured text, or JSON lines) against an Accounts Payable ledger from TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, or Generic CSV. Proves closing balance gap to $0.00 unexplained drift and classifies missing invoices, duplicate charges, unapplied credits, bank wire fees, typo references, split remittances, and payments in transit. Example arguments\n" + JSON.stringify(exampleArgs),
+      "Compare supplier CSV, text or JSON rows with an AP ledger. Check closing balances and flag missing invoices, duplicates, credits and payments in transit.",
     inputSchema: {
       type: "object",
       examples: [exampleArgs],
@@ -190,7 +190,7 @@ export const CLEARRECON_MCP_TOOLS = [
     name: "summarize_discrepancies",
     ...readOnlyTool("Summarize Discrepancies"),
     description:
-      "Summarizes AP reconciliation discrepancies from either a ReconciliationResult object or raw supplier statement + AP ledger inputs. Returns the penny-verified Balance Proof equation, categorized action buckets (missing supplier invoices needing PDF copies, duplicate charges to reject, unapplied credit notes, wire/FX variances, payments in transit), a ready-to-send vendor AR follow-up email draft, and an ERP adjustment CSV (TALLY, XERO, or QUICKBOOKS_ONLINE). Example arguments\n" + JSON.stringify(exampleArgs),
+      "Pass reconciliationResult or raw statement and ledger rows to get a balance proof, grouped differences, vendor email draft and ERP adjustment CSV.",
     inputSchema: {
       type: "object",
       examples: [exampleArgs],
@@ -211,6 +211,21 @@ export const CLEARRECON_MCP_TOOLS = [
     },
   },
 ];
+
+export function buildMcpTools(upgrade: ReturnType<typeof mcpUpgrade>) {
+  const { invoicePlans } = upgrade;
+  const guidance = [
+    `Free demos and ${upgrade.freeLimit} ${upgrade.freeLimitUnit}.`,
+    `${upgrade.plan} checkout ${upgrade.checkoutUrl}`,
+    `Wise B2B invoice requests via POST ${upgrade.wiseB2bInvoiceEndpoint} (Team $${invoicePlans.teamMonthlyUsd}/mo, Enterprise ${invoicePlans.enterprise}).`,
+    `Pricing ${upgrade.wiseB2bInvoiceUrl}`,
+    upgrade.access,
+    upgrade.recovery,
+    "Example arguments",
+    JSON.stringify(exampleArgs),
+  ].join("\n");
+  return CLEARRECON_MCP_TOOLS.map(tool => ({ ...tool, description: tool.description + "\n" + guidance }));
+}
 
 export { unwrapToolArgs };
 
@@ -500,8 +515,9 @@ function buildDiscrepancySummary(
 }
 
 export function handleClearReconMcpGetInfo(publicBaseUrl: string, env: Env) {
+  const _meta = { upgrade: mcpUpgrade(env) };
   return {
-    _meta: { upgrade: mcpUpgrade(env) },
+    _meta,
     name: "clearrecon-mcp",
     version: registry.version,
     protocolVersion: CLEARRECON_MCP_PROTOCOL_VERSION,
@@ -510,8 +526,8 @@ export function handleClearReconMcpGetInfo(publicBaseUrl: string, env: Env) {
     serverCard: `${publicBaseUrl}/.well-known/mcp/server-card.json`,
     registryManifest: `${publicBaseUrl}/.well-known/mcp.json`,
     publisher: "PiStack",
-    engine: "5-pass-deterministic-integer-cents",
-    tools: CLEARRECON_MCP_TOOLS,
+    engine: "5-pass-integer-cents",
+    tools: buildMcpTools(_meta.upgrade),
   };
 }
 
@@ -616,7 +632,7 @@ export async function handleClearReconMcpPost(
         id: rpcId,
         result: {
           _meta,
-          tools: CLEARRECON_MCP_TOOLS,
+          tools: buildMcpTools(_meta.upgrade),
         },
       },
     };
@@ -740,7 +756,7 @@ export async function handleClearReconMcpPost(
       body: {
         jsonrpc: "2.0",
         id: rpcId,
-        error: { code: -32601, message: `Unknown MCP tool '${toolName}'.` },
+        error: { code: -32601, message: `Unknown MCP tool '${toolName}'.`, data: { _meta } },
       },
     };
   }

@@ -1,5 +1,5 @@
 import registry from "../server.json";
-import { CLEARRECON_MCP_PROTOCOL_VERSION, CLEARRECON_MCP_TOOLS } from "./mcp/server";
+import { CLEARRECON_MCP_PROTOCOL_VERSION, buildMcpTools } from "./mcp/server";
 
 import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, mcpUpgrade, wiseInvoiceLinks } from "./pro";
 export { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL };
@@ -54,11 +54,12 @@ export function buildClearReconMcpManifest(env: Env) {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
   const polarCheckoutUrl = CHECKOUT_URL;
 
+  const _meta = { upgrade: mcpUpgrade(env) };
   return {
-    _meta: { upgrade: mcpUpgrade(env) },
+    _meta,
     schemaVersion: "1.0",
     name: "clearrecon",
-    displayName: "ClearRecon — 5-Pass Deterministic Supplier Statement & AP Reconciliation MCP Server",
+    displayName: "ClearRecon — 5-Pass Supplier Statement & AP Reconciliation MCP Server",
     description:
       "Penny-exact integer-cent supplier statement vs Accounts Payable ledger reconciliation engine for TallyPrime (Dr/Cr), Xero (ACCPAY), QuickBooks Online, Zoho Books, and Google Sheets. Returns mathematically proven closing balance equations and categorized AP discrepancies.",
     version: registry.version,
@@ -100,7 +101,7 @@ export function buildClearReconMcpManifest(env: Env) {
       },
       proTier: {
         name: "ClearRecon Pro",
-        priceMonthlyUsd: 49,
+        priceMonthlyUsd: _meta.upgrade.monthlyUsd,
         checkoutUrl: polarCheckoutUrl,
         notes:
           "Unlimited monthly supplier statement reconciliations, persistent learned vendor write-off rules, shareable supplier dispute packets, and 75,000 monthly Workers AI PDF extraction tokens.",
@@ -111,7 +112,7 @@ export function buildClearReconMcpManifest(env: Env) {
         listChanged: false,
       },
     },
-    tools: CLEARRECON_MCP_TOOLS,
+    tools: buildMcpTools(_meta.upgrade),
     clientConfig: {
       mcpServers: {
         clearrecon: {
@@ -127,8 +128,9 @@ export function buildClearReconMcpServerCard(env: Env) {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
   const polarCheckoutUrl = CHECKOUT_URL;
 
+  const _meta = { upgrade: mcpUpgrade(env) };
   return {
-    _meta: { upgrade: mcpUpgrade(env) },
+    _meta,
     serverInfo: {
       name: registry.name,
       title: registry.title,
@@ -159,12 +161,12 @@ export function buildClearReconMcpServerCard(env: Env) {
     pricing: {
       freeTier:
         "Unlimited built-in ERP demos + 1 free distinct custom statement per workspace across MCP and REST",
-      proPlan: "ClearRecon Pro ($49/mo)",
+      proPlan: _meta.upgrade.plan,
       checkoutUrl: polarCheckoutUrl,
       pricingUrl: `${origin}/pricing`,
       ...wiseInvoiceLinks(origin),
     },
-    tools: CLEARRECON_MCP_TOOLS,
+    tools: buildMcpTools(_meta.upgrade),
   };
 }
 
@@ -218,11 +220,11 @@ ${items}
 
 export function renderLlmsTxt(env: Env): string {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
-  const polarUrl = CHECKOUT_URL;
+  const upgrade = mcpUpgrade(env);
 
   return `# ClearRecon
 
-> ClearRecon (${origin}) is a 100% deterministic, integer-cent Supplier Statement & Accounts Payable (AP) Reconciliation Workbench, Google Sheets Companion Add-on, REST v1 API, and Streamable HTTP MCP Server built by PiStack on Cloudflare Workers & SQLite Durable Objects.
+> ClearRecon (${origin}) matches supplier statements against accounts payable ledgers in integer cents. Use the Google Sheets add-on, REST v1 API or Streamable HTTP MCP server.
 
 ## Core Capabilities (Zero Floating-Point Drift)
 
@@ -235,13 +237,13 @@ export function renderLlmsTxt(env: Env): string {
 
 ## ERP-Specific Workflows & Guides
 
-- [Live 5-Pass AP Reconciliation Workbench](${origin}/): Paste supplier statement CSV/PDF text and ERP ledger export for instant balance proof.
+- [Live 5-Pass AP Reconciliation](${origin}/): Paste supplier statement CSV/PDF text and ERP ledger export for instant balance proof.
 - [TallyPrime Vendor & Sundry Creditor Reconciliation](${origin}/tally-vendor-reconciliation): Auto-parses Tally \`Purchase (Cr)\`, \`Debit Note (Dr)\`, and \`Payment (Dr)\` vouchers against vendor statements.
 ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${path}) — ${description}`).join("\n")}
 - [Xero Supplier Statement Reconciliation](${origin}/xero-supplier-statement-reconciliation): Matches Xero \`*ContactName\`, \`ACCPAY\`, \`ACCPAYCREDIT\`, and \`ACCPAYPAYMENT\` exports and generates 1-click vendor dispute packets.
 - [QuickBooks Online AP Statement Reconciliation](${origin}/quickbooks-ap-reconciliation): Reconciles QBO \`Bill\`, \`Vendor Credit\`, and \`Bill Payment (Check)\` CSVs and exports missing bills.
 - [ClearRecon for Google Sheets Add-on Guide](${origin}/google-sheets-addon): Least-privilege (\`spreadsheets.currentonly\`) sidebar workflow for bookkeepers and CA firms.
-- [Pricing & ClearRecon Pro ($49/mo)](${origin}/pricing): Free demo + 1 free custom workspace statement; upgrade to Pro ($49/mo via ${polarUrl}) for unlimited statements and persistent vendor rules.
+- [Pricing & ${upgrade.plan}](${origin}/pricing): Free demo + 1 free custom workspace statement; upgrade via ${upgrade.checkoutUrl} for unlimited statements and persistent vendor rules.
 
 ## Streamable HTTP MCP Server for AI Accounting Agents (\`${origin}/mcp\`)
 
@@ -249,15 +251,18 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 - **MCP Server Card:** \`${origin}/.well-known/mcp/server-card.json\`
 - **MCP Registry Manifest:** \`${origin}/.well-known/mcp.json\`
 - **Tools Exposed:**
-  1. \`reconcile_vendor_statement\` — Runs the deterministic 5-pass integer-cent engine on CSV/TSV strings, unstructured statement text, or typed \`statementLines\` + \`ledgerLines\` arrays across Tally, Xero, QuickBooks Online, Zoho Books, or Generic CSV.
+  1. \`reconcile_vendor_statement\` — Runs the 5-pass integer-cent engine on CSV/TSV strings, unstructured statement text, or typed \`statementLines\` + \`ledgerLines\` arrays across Tally, Xero, QuickBooks Online, Zoho Books, or Generic CSV.
   2. \`summarize_discrepancies\` — Generates an executive AP closing & audit summary with penny-verified Balance Proof equation, action buckets (missing PDFs to request, duplicate charges to reject, unapplied credits, wire fee write-offs, payments in transit), ready-to-send supplier email copy, and ERP import CSV (\`TALLY\`, \`XERO\`, or \`QUICKBOOKS_ONLINE\`).
 
 ## Pricing & Upgrade (Polar Checkout & Wise B2B Invoice)
 
-- **ClearRecon Pro ($49/mo) Polar Checkout:** ${polarUrl}
+- **${upgrade.plan} Polar Checkout:** ${upgrade.checkoutUrl}
 - **Pricing & Wise B2B Invoice Request Page:** ${origin}/pricing#upgrade-pro (supports USD, EUR, GBP, CAD)
 - **Live Pricing Config API:** \`GET ${origin}/api/v1/config\`
 - **Wise B2B Invoice API:** \`POST ${origin}/api/v1/lead\`
+
+- ${upgrade.access}
+- ${upgrade.recovery}
 
 ### Claude Desktop / Cursor MCP Configuration
 \`\`\`json
@@ -277,7 +282,7 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 - \`POST ${origin}/api/v1/extract-statement\` — Unstructured supplier PDF / email statement text extractor with closing-balance verification.
 - \`POST ${origin}/api/v1/disputes\` — Create a cryptographically tokenized read-only supplier dispute & missing-PDF request link (\`${origin}/dispute/:shareToken\`).
 - \`POST ${origin}/api/v1/export-csv\` — Export missing bills & variance adjustments formatted for \`XERO\`, \`QUICKBOOKS_ONLINE\`, or \`TALLY\`.
-- \`POST ${origin}/api/v1/chat\` — Natural-language Exception Co-Pilot to persist per-vendor wire-fee write-off & cutoff rules.
+- \`POST ${origin}/api/v1/chat\` — Natural-language assistant to persist per-vendor wire-fee write-off & cutoff rules.
 
 ## Publisher & Legal
 
