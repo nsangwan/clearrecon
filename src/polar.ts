@@ -20,7 +20,7 @@ export async function validatePolarLicense(key: string) {
     status?: string;
     expires_at?: string | null;
   }>();
-  return license?.benefit_id === POLAR_BENEFIT_ID &&
+  return Boolean(license?.customer_id) && license?.benefit_id === POLAR_BENEFIT_ID &&
     license.status === "granted" &&
     (license.expires_at == null ||
       (typeof license.expires_at === "string" && Date.parse(license.expires_at) > Date.now())) ? license : false;
@@ -56,7 +56,7 @@ export function polarState(type: string, data: Record<string, unknown>, timestam
       active = activeStatus;
       break;
     case "subscription.canceled":
-      active = activeStatus && end != null;
+      active = activeStatus && end != null && expires > Date.now();
       break;
     case "order.paid":
       active = data.paid !== false && (data.status == null || data.status === "paid") &&
@@ -98,4 +98,22 @@ export async function checkLicense(env: Env, key: string): Promise<PolarState | 
     expires: Math.min(latest?.expires ?? now + monthlyFallback,
       license.expires_at ? Date.parse(license.expires_at) : Infinity),
   };
+}
+
+// Match both fields from a signed paid order. Never use a return URL as proof.
+export async function receiptKey(id: unknown, email: unknown) {
+  if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{16,128}$/.test(id) ||
+      typeof email !== "string" || !email.includes("@") || email.length > 254) return null;
+  const bytes = new TextEncoder().encode(id + ":" + email.trim().toLowerCase());
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function recoverReceipt(env: Env, id: unknown, email: unknown) {
+  const key = await receiptKey(id, email);
+  if (!key) return null;
+  const customer = await env.RECON_WORKSPACE.getByName("receipts:polar").receiptCustomer(key);
+  if (!customer) return null;
+  const state = await env.RECON_WORKSPACE.getByName("polar:" + customer).getPolarState();
+  return state?.active && state.customerId === customer && state.expires > Date.now() ? state : null;
 }

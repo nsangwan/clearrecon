@@ -146,7 +146,7 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
   const { rpc, objects } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
   const headers = { "x-ops-telemetry-test": "1", ...auth };
-  const upgrade = { monthlyUsd: 49, freeLimit: 1, checkoutUrl: origin + "/checkout/pro", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
+  const upgrade = { polarCheckoutUrl: checkout, monthlyUsd: 49, freeLimit: 1, checkoutUrl: origin + "/checkout/pro", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
   for (const method of ["initialize", "tools/list"]) {
     expect((await rpc({}, headers, reconcile, method)).result._meta.upgrade).toMatchObject(upgrade);
   }
@@ -163,7 +163,7 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
 const navigation = {
   referer: origin + "/dispute/private?workspaceId=private",
   "x-ops-telemetry-test": "1", "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15",
-  "sec-fetch-user": "?1", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
+  "sec-fetch-site": "same-origin", "sec-fetch-user": "?1", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
 };
 
 it("counts one activated navigation across aliases without redirecting to caller-supplied destinations", async () => {
@@ -173,7 +173,7 @@ it("counts one activated navigation across aliases without redirecting to caller
   expect(first.status).toBe(307);
   expect(first.headers.get("location")).toBe(checkout);
   expect(first.headers.get("cache-control")).toBe("no-store");
-  const cookie = "__Host-clearrecon-upgrade=1";
+  const cookie = "__Host-clearrecon_checkout=1";
   expect(first.headers.get("set-cookie")).toBe(cookie + "; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
   for (const path of ["/checkout/pro", "/api/checkout/pro", "/checkout", "/api/checkout/polar/", "/checkout/pro-monthly"]) {
     const response = await send(path, undefined, { ...navigation, cookie: "other=1; " + cookie + "; last=1" }, "GET");
@@ -198,7 +198,7 @@ it("redirects probes, speculative requests and HEAD without a click or cookie", 
   for (const headers of [
     { "x-ops-telemetry-test": "1" },
     ...[
-      { "sec-fetch-user": "" }, { "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe" },
+      { "sec-fetch-site": "none" }, { "sec-fetch-site": "" }, { "sec-fetch-user": "" }, { "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe" },
       { "user-agent": "" }, { "user-agent": "curl/8" }, { "user-agent": "Mozilla/5.0 HeadlessChrome" },
       { "user-agent": "Mozilla/5.0 Googlebot" }, { "x-pistack-internal": "1" },
       { "sec-purpose": "prefetch" }, { "sec-purpose": "other", purpose: "prerender" },
@@ -333,4 +333,66 @@ it("honors pre-deployment receipts and drains distinct orders beyond one alarm b
   expect(spy).toHaveBeenCalledTimes(6);
   await fireAlarm();
   expect(spy).toHaveBeenCalledTimes(7);
+});
+
+it.each(["order_0123456789abcdef", "checkout_0123456789abcdef"])("recovers %s only from paid receipts and honors customer revocation", async receiptId => {
+  const { send, event } = fixture();
+  const email = "ap@example.com";
+  const order = { id: "order_0123456789abcdef", checkout_id: "checkout_0123456789abcdef", customer: { id: "c1", email } };
+  const activate = (address = email) => send("/api/v1/billing/activate-license", { receiptId, email: address });
+  const session = await (await send("/api/v1/reconcile", rows("A"))).json() as any;
+  const csv = () => send("/api/v1/export-csv", { sessionId: session.sessionId });
+  expect((await csv()).status).toBe(402);
+  expect((await send("/api/v1/export-csv", { result: session.result, plan: "PRO" })).status).toBe(402);
+  await event("order.paid", { ...order, organization_id: "wrong" });
+  expect((await activate()).status).toBe(402);
+  await event("order.paid", order);
+  expect((await activate("wrong@example.com")).status).toBe(402);
+  expect((await activate()).status).toBe(200);
+  expect(await (await csv()).text()).toContain("*ContactName,*InvoiceNumber");
+  await event("benefit_grant.revoked", { benefit_id: "other" }, 500);
+  expect((await csv()).status).toBe(200);
+  await event("benefit_grant.revoked", { benefit_id: POLAR_BENEFIT_ID, product_id: undefined,
+    customer_id: undefined, customer: { id: "c1" } }, 1000);
+  expect((await csv()).status).toBe(402);
+  expect((await activate()).status).toBe(402);
+});
+
+it("checks paid workspace on both inline and session exports, then cancels access", async () => {
+  const { send, event } = fixture();
+  const session = await (await send("/api/v1/reconcile", rows("A"))).json() as any;
+  await event("order.paid", { metadata: { workspace_id: "ws_test" } });
+  const csv = () => send("/api/v1/export-csv", { result: session.result });
+  expect((await csv()).status).toBe(200);
+  await event("subscription.canceled", { status: "canceled" }, 1000);
+  expect((await csv()).status).toBe(402);
+});
+
+it("keeps old receipts invalid after repurchase and rejects contradictory scope", async () => {
+  const { event, send } = fixture();
+  const email = "ap@example.com";
+  const order = { id: "order_0123456789abcdef", customer: { email }, checkout_id: "checkout_0123456789abcdef" };
+  for (const extra of [{ product: { id: "other" } }, { subscription: { product_id: "other" } },
+      { benefit_id: POLAR_BENEFIT_ID, benefit: { id: "other" } }]) {
+    expect(await event("order.paid", { ...order, ...extra })).toMatchObject({ ignored: "other_product" });
+  }
+  await event("order.paid", order);
+  await event("order.refunded", order, 1000);
+  await event("order.paid", { id: "order_new_0123456789abcdef", customer: { email } }, 2000);
+  for (const receiptId of [order.id, order.checkout_id, "order_new_0123456789abcdef"]) {
+    const response = await send("/api/v1/billing/activate-license", { receiptId, email });
+    expect(response.status).toBe(receiptId.startsWith("order_new") ? 200 : 402);
+  }
+});
+
+it("keeps internal checkout links excluded after navigation", async () => {
+  const { send } = fixture();
+  for (const path of ["/?internal=1", "/pricing?qa=1"]) {
+    const page = await (await send(path, undefined, {}, "GET")).text();
+    const link = page.match(/href="([^"]+\/checkout\/pro[^"]*)"/)?.[1];
+    expect(link).toBe(origin + "/checkout/pro?internal=1");
+    const response = await send(link!.slice(origin.length), undefined, navigation, "GET");
+    expect(response.status).toBe(307);
+    expect(response.headers.has("set-cookie")).toBe(false);
+  }
 });

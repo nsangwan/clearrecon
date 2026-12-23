@@ -134,6 +134,26 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     if (next) await storage.setAlarm(next.due);
   }
 
+  // Only receipts:polar stores the hashed order/checkout + email index.
+  private receiptStore() {
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS receipts (digest TEXT PRIMARY KEY, customer TEXT NOT NULL, paid INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS revocations (customer TEXT PRIMARY KEY, revoked INTEGER NOT NULL)");
+    return sql;
+  }
+
+  async invalidateReceipts(customer: string, occurred: number) {
+    this.receiptStore().exec(`INSERT INTO revocations VALUES (?, ?) ON CONFLICT(customer)
+      DO UPDATE SET revoked = MAX(revoked, excluded.revoked)`, customer, occurred);
+  }
+
+  async receiptCustomer(key: string, order?: { customer: string; paid: number }) {
+    const sql = this.receiptStore();
+    if (order) sql.exec("INSERT OR IGNORE INTO receipts VALUES (?, ?, ?)", key, order.customer, order.paid);
+    return sql.exec<{ customer: string }>(`SELECT customer FROM receipts LEFT JOIN revocations USING (customer)
+      WHERE digest = ? AND (revoked IS NULL OR paid > revoked)`, key).toArray()[0]?.customer;
+  }
+
   async getPolarState() {
     return this.store.getPolarState();
   }

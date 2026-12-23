@@ -128,7 +128,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
   });
 
   describe("POST /api/v1/intent", () => {
-    it("accepts valid upgrade_click payload and emits upgrade_click to pistack-ops", async () => {
+    it("accepts legacy intent without duplicating checkout telemetry", async () => {
       const { opsEvents } = captureOpsFetch();
       const { env, ctx, flush } = createConversionEnv();
       const res = await worker.fetch(
@@ -156,16 +156,9 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(await res.json()).toEqual({
         ok: true,
         action: "upgrade_click",
-        recorded: true,
+        recorded: false,
       });
-      expect(opsEvents).toHaveLength(1);
-      expect(opsEvents[0]).toMatchObject({
-        app: "clearrecon",
-        kind: "funnel",
-        stage: "upgrade_click",
-        route: "/api/v1/intent",
-        context: "pro:post-recon-result:EUR",
-      });
+      expect(opsEvents).toHaveLength(0);
     });
 
     it("validates payload fields and rejects unsupported action, currency, or extra keys", async () => {
@@ -418,7 +411,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(res.status).toBe(200);
       const html = await res.text();
       expect(html).toContain('id="checkout-success-banner"');
-      expect(html).toContain("ClearRecon Pro payment received");
+      expect(html).toContain("Verify your ClearRecon Pro purchase");
       expect(html).toContain('id="wise-invoice-form"');
       expect(html).toContain('name="website"');
       expect(html).toContain('value="USD"');
@@ -426,7 +419,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(html).toContain('value="GBP"');
       expect(html).toContain('value="CAD"');
       expect(html).toContain("showExportUpgrade(");
-      expect(html).toContain("/api/v1/intent");
+      expect(html).not.toContain("/api/v1/intent");
       expect(html).toContain("/api/v1/lead");
       expect(html).toContain("/api/v1/config");
     });

@@ -416,7 +416,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
       </div>
       <a class="cta-btn cta-primary" href="${escapeHtml(opts.polarCheckoutUrl)}" data-upgrade-cta="seo-pro-banner" data-upgrade-tier="pro">
         <span class="cta-title">Unlock ClearRecon Pro — $49/month</span>
-        <span class="cta-desc">Instant workspace activation via Polar.sh · Unlimited suppliers</span>
+        <span class="cta-desc">Pay by card via Polar · Activate with your receipt · Unlimited suppliers</span>
       </a>
     </section>
 
@@ -485,7 +485,7 @@ function buildSampleRunnerScript(buttonId: string, outputId: string, ledgerCsv: 
           r.summary.unappliedCreditsCount + "</strong> unapplied credit note, and <strong>" +
           r.summary.paymentsInTransitCount + "</strong> payment in transit · Unexplained drift: <code>$0.00</code>.<br>" +
           "<code style='display:inline-block;margin-block-top:0.35rem;'>" + r.balanceProof.equationText + "</code> " +
-          "<a href='/?preset=" + ${JSON.stringify(presetName)} + "' style='font-weight:700;margin-inline-start:0.5rem;'>Open full interactive breakdown &amp; export CSV →</a>";
+          "<a href='/?preset=" + ${JSON.stringify(presetName)} + "' style='font-weight:700;margin-inline-start:0.5rem;'>Open full interactive breakdown &amp; export CSV with Pro →</a>";
       } catch (err) {
         out.setAttribute("data-error", "true");
         out.textContent = "Network error: " + (err instanceof Error ? err.message : String(err));
@@ -858,7 +858,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <li>Unlimited TallyPrime, Xero &amp; QuickBooks interactive demos</li>
             <li><strong>1 full custom supplier statement</strong> reconciliation free</li>
             <li>5-pass integer-cent Balance Proof ($0.00 drift verification)</li>
-            <li>Shareable vendor dispute packet &amp; ERP CSV export</li>
+            <li>Shareable vendor dispute packet</li>
             <li>Streamable HTTP MCP tools (<code>/mcp</code>) for Claude &amp; Cursor</li>
           </ul>
           <a class="cta-btn" href="/">
@@ -876,6 +876,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <li><strong>Unlimited monthly supplier statement reconciliations</strong></li>
             <li>Persistent per-vendor wire-fee auto-write-off &amp; cutoff rules</li>
             <li>75,000 monthly Workers AI unstructured PDF extraction tokens</li>
+            <li>ERP CSV exports for Xero, QuickBooks and Tally</li>
             <li>Unlimited tokenized read-only supplier dispute packets</li>
             <li>Full Web Workbench + Google Sheets Add-on + REST &amp; MCP access</li>
           </ul>

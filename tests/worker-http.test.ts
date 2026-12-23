@@ -384,10 +384,8 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
       env,
       ctx
     );
-    expect(csvResp.status).toBe(200);
-    const csvText = await csvResp.text();
-    expect(csvText).toContain("*ContactName,*InvoiceNumber");
-    expect(csvText).toContain("INV-00914");
+    expect(csvResp.status).toBe(402);
+    expect(await csvResp.json()).toMatchObject({ upgrade: { monthlyUsd: 49 } });
   });
 
   it("creates Shareable Dispute Packet, renders viral HTML page, and logs 1-click supplier response", async () => {
@@ -451,6 +449,7 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
   });
 
   const granted = {
+    customer_id: "customer",
     benefit_id: "a0e4d869-d62e-4e86-9392-dfbf659c447d",
     status: "granted",
     expires_at: null,
@@ -873,7 +872,9 @@ describe("Worker HTTP Routes, Billing Webhooks & Shareable Dispute Packet Flow",
 
     const homeRes = await worker.fetch(new Request("https://clearrecon.test/"), env, ctx);
     const homeHtml = await homeRes.text();
-    expect(homeHtml).toContain('src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"');
+    expect(homeHtml).toContain("script.src = 'https://ops.pistacks.com/beacon.js'");
+    expect(homeHtml).toContain("document.visibilityState !== 'visible' || document.prerendering");
+    expect(homeHtml).not.toContain("data-ops-upgrade");
     expect(homeHtml).toContain("data-ops-report");
 
     const captured: any[] = [];

@@ -2,7 +2,7 @@ import { checkBothSides, ImportError, importHelp } from "./engine/imports";
 import { priceFeedback } from "./priceFeedback";
 import { runCapture } from "./runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
-import { POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, checkLicense, polarState } from "./polar";
+import { POLAR_ORG_ID, recoverReceipt, receiptKey, POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, checkLicense, polarState } from "./polar";
 import { CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
@@ -63,7 +63,7 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { OPS_APP, emitOps, emitRun, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
+import { OPS_APP, emitOps, emitRun, synthetic, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
@@ -172,13 +172,14 @@ function isCheckoutClick(request: Request): boolean {
   const h = request.headers;
   const agent = h.get("user-agent") ?? "";
   return request.method === "GET" &&
+    ["same-origin", "same-site", "cross-site"].includes(h.get("sec-fetch-site") ?? "") &&
     h.get("sec-fetch-user") === "?1" &&
     h.get("sec-fetch-mode") === "navigate" &&
     h.get("sec-fetch-dest") === "document" &&
     /^Mozilla\/5\.0 /i.test(agent) &&
     !/bot|crawl|spider|slurp|preview|headless|curl|wget|python|mcpclient|pistackverifier|lighthouse|gtmetrix|facebookexternalhit/i.test(agent) &&
     !["sec-purpose", "purpose", "x-purpose", "x-moz"].some(name => /prefetch|prerender|preview/i.test(h.get(name) ?? "")) &&
-    !/(?:^|;\s*)__Host-clearrecon-upgrade=1(?:;|$)/.test(h.get("cookie") ?? "") &&
+    !/(?:^|;\s*)__Host-clearrecon_checkout=1(?:;|$)/.test(h.get("cookie") ?? "") &&
     !shouldSkipOpsFetch(request);
 }
 
@@ -187,12 +188,28 @@ const router = {
     const url = new URL(request.url);
     const { pathname } = url;
     function htmlResponse(html: string): Response {
-      // The production beacon rejects localhost origins during CORS preflight.
-      if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
-        html = html.replace('<script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>', "");
-      }
+      const beacon = '<script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>';
+      const internal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || synthetic(request);
+      if (internal) html = html.replaceAll(CHECKOUT_URL, CHECKOUT_URL + "?internal=1");
+      const skip = internal || pathname.startsWith("/dispute/");
+      html = html.replace(beacon, skip ? "" : `<script>
+        (() => {
+          function start() {
+            if (document.visibilityState !== 'visible' || document.prerendering) return;
+            document.removeEventListener('visibilitychange', start);
+            document.removeEventListener('prerenderingchange', start);
+            const script = document.createElement('script');
+            script.src = 'https://ops.pistacks.com/beacon.js';
+            script.dataset.app = 'clearrecon';
+            document.head.append(script);
+          }
+          document.addEventListener('visibilitychange', start);
+          document.addEventListener('prerenderingchange', start);
+          start();
+        })();
+      </script>`);
       return new Response(html, {
-        headers: { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+        headers: { "Referrer-Policy": "no-referrer", "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
     }
 
@@ -231,7 +248,6 @@ const router = {
         message: "incoming_request",
         method: request.method,
         path: pathname,
-        workspaceId,
       })
     );
 
@@ -250,10 +266,10 @@ const router = {
           response.headers.set("Vary", "Accept");
           return response;
         }
-        const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
+        const headers = new Headers({ Location: location, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
         if (isCheckoutClick(request)) {
           report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pro", context: "pro" });
-          headers.set("Set-Cookie", "__Host-clearrecon-upgrade=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
+          headers.set("Set-Cookie", "__Host-clearrecon_checkout=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
         }
         return new Response(null, { status: 307, headers });
       }
@@ -436,14 +452,18 @@ const router = {
       }
 
       if (method === "POST" && pathname === "/api/v1/billing/activate-license") {
-        let body: { licenseKey?: unknown };
+        let body: { licenseKey?: unknown; receiptId?: unknown; email?: unknown };
         try {
           body = JSON.parse(await readBoundedText(request, 4096));
         } catch {
           return jsonResponse({ ok: false, error: "Invalid license request." }, 400);
         }
         const key = typeof body?.licenseKey === "string" ? body.licenseKey.trim() : "";
-        const valid = key ? await checkLicense(env, key).catch(() => undefined) : null;
+        if (env.INTENT_LIMIT && !(await env.INTENT_LIMIT.limit({
+          key: "activation:" + (request.headers.get("CF-Connecting-IP") ?? "unknown")
+        })).success) return jsonResponse({ ok: false, error: "Try again in a minute." }, 429);
+        const valid = await (key ? checkLicense(env, key) : recoverReceipt(env, body?.receiptId, body?.email))
+          .catch(() => undefined);
         if (valid === undefined) {
           return jsonResponse({ ok: false, error: "Polar is unavailable. Try again shortly." }, 503);
         }
@@ -451,7 +471,8 @@ const router = {
           return jsonResponse(
             {
               ok: false,
-              error: "Invalid or expired ClearRecon Pro license key.",
+              error: key ? "Invalid or expired ClearRecon Pro license key." :
+                "Payment not verified. Check your receipt ID and email, retry shortly or use your Polar license key.",
               upgrade: proUpgrade(env),
               checkoutUrl: CHECKOUT_URL,
             },
@@ -487,6 +508,7 @@ const router = {
             missingOrInvalidFields: ["rawText"],
             recommendedAction: "Send nonempty statement text in rawText or directly as text/plain. For rows, transactions or lines use an array of text lines. Send structured rows to /api/v1/reconcile.",
             minimalExample: example,
+            polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
             checkoutUrl: upgrade.checkoutUrl,
             wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
             wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
@@ -559,6 +581,7 @@ const router = {
             ok: false, error, example: reconcileExample, proUpgrade: upgrade,
             repairHint: {
               rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample,
+              polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
               checkoutUrl: upgrade.checkoutUrl, wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
               wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
             },
@@ -951,6 +974,15 @@ const router = {
       // POST /api/v1/export-csv (Xero / QuickBooks Online / Tally Adjustments)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/export-csv") {
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        if (request.headers.has("authorization")) {
+          const license = await verifyBearer();
+          if (!license) return jsonResponse({ ok: false, error: "Could not validate Polar license." },
+            license === undefined ? 503 : 401);
+        } else if ((await wsStub.getStatus(workspaceId)).entitlement.plan !== "PRO") {
+          return jsonResponse({ ok: false, error: "ERP CSV export requires ClearRecon Pro ($49/month).",
+            checkoutUrl: CHECKOUT_URL, upgrade: proUpgrade(env) }, 402);
+        }
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           sessionId?: string;
@@ -962,7 +994,6 @@ const router = {
 
         let result = body.result;
         if (!result && body.sessionId) {
-          const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
           const sess = await wsStub.getSession(body.sessionId);
           result = sess?.result;
         }
@@ -1047,19 +1078,38 @@ const router = {
         }
         const data = (payload.data ?? {}) as Record<string, unknown>;
         const eventType = String(payload.type ?? payload.event_type ?? "");
-        const customerId = typeof data.customer_id === "string" ? data.customer_id : undefined;
+        const customer = data.customer as { id?: unknown; email?: unknown; organization_id?: unknown } | undefined;
+        const identity = data.customer_id ?? customer?.id;
+        const customerId = typeof identity === "string" && identity ? identity : undefined;
         const target = extractWorkspaceIdFromWebhookPayload(payload, provider);
         const event = { provider, eventType, eventId: verification.eventId, customerId } as const;
         let applied;
         if (provider === "polar") {
-          const productId = data.product_id ?? (data.product as { id?: unknown })?.id ?? payload.product_id;
-          const benefit = data.benefit_id ?? (data.benefit as { id?: unknown })?.id;
+          const product = data.product as { id?: unknown; organization_id?: unknown } | undefined;
+          const benefit = data.benefit as typeof product;
+          const subscription = data.subscription as {
+            product_id?: unknown; customer_id?: unknown; product?: typeof product; organization_id?: unknown;
+          } | undefined;
+          const products = [data.product_id, product?.id, payload.product_id,
+            subscription?.product_id, subscription?.product?.id];
+          const benefits = [data.benefit_id, benefit?.id, payload.benefit_id];
+          const orgs = [payload.organization_id, data.organization_id, customer?.organization_id,
+            product?.organization_id, benefit?.organization_id, subscription?.organization_id,
+            subscription?.product?.organization_id];
           const scoped = eventType === "benefit_grant.revoked" || eventType === "license_key.revoked"
-            ? benefit === POLAR_BENEFIT_ID : productId === POLAR_PRODUCT_ID;
-          if (!scoped) return jsonResponse({ ok: true, ignored: "other_product" });
-          const polar = polarState(eventType, data, payload.timestamp);
+            ? benefits.includes(POLAR_BENEFIT_ID) : products.includes(POLAR_PRODUCT_ID);
+          if (!scoped || orgs.some(id => id != null && id !== POLAR_ORG_ID) ||
+              products.some(id => id != null && id !== POLAR_PRODUCT_ID) ||
+              benefits.some(id => id != null && id !== POLAR_BENEFIT_ID) ||
+              [customer?.id, subscription?.customer_id].some(id => id != null && id !== customerId)) {
+            return jsonResponse({ ok: true, ignored: "other_product" });
+          }
+          const polar = polarState(eventType, { ...data, customer_id: customerId }, payload.timestamp);
           if (!polar) return jsonResponse({ ok: true, ignored: "unhandled_event" });
           if (customerId) {
+            if (polar.blocked || (eventType === "subscription.canceled" && !polar.active)) {
+              await env.RECON_WORKSPACE.getByName("receipts:polar").invalidateReceipts(customerId, polar.occurred);
+            }
             applied = await env.RECON_WORKSPACE.getByName("polar:" + customerId).applyBillingWebhook({
               ...event, polar, workspaceId: customerId,
             });
@@ -1075,6 +1125,12 @@ const router = {
               ? "order:" + data.id : "event:" + verification.eventId;
             const receipts = env.RECON_WORKSPACE.getByName("telemetry:polar");
             await receipts.enqueuePaidOrder(key);
+            if (customerId && polar.active) {
+              for (const id of [data.id, data.checkout_id]) {
+                const digest = await receiptKey(id, customer?.email ?? data.customer_email);
+                if (digest) await env.RECON_WORKSPACE.getByName("receipts:polar").receiptCustomer(digest, { customer: customerId, paid: polar.occurred });
+              }
+            }
           }
           if (!applied) return jsonResponse({ ok: true, mode: "license_key_activation" });
         } else {
@@ -1112,6 +1168,7 @@ const router = {
             rule: "INVALID_STATEMENT", recommendedAction: error.message,
             minimalExample: pathname === "/api/v1/extract-statement"
               ? { rawText: csv, isSample: true } : { statementCsv: csv, ledgerCsv: csv, isSample: true },
+            polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
             checkoutUrl: upgrade.checkoutUrl,
             wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
             wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,

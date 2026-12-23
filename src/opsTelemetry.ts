@@ -267,15 +267,11 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
     const ua = event.kind === "funnel" && event.stage === "checkout_paid"
       ? "ClearRecon-Billing/1.0" : request?.headers.get("user-agent");
     if (ua) headers["User-Agent"] = ua;
-    // Same-origin checkout links can carry private workspace or dispute URLs.
-    const checkout = event.kind === "funnel" && (event.stage === "checkout_paid" || event.stage === "upgrade_click");
-    const ref = checkout ? null : request?.headers.get("referer");
-    if (ref) headers["Referer"] = ref;
-
+    // Workspace, dispute and receipt URLs must never reach Ops.
     const opsTask = fetch(OPS_INGEST_URL, {
       method: "POST",
       headers,
-      body: JSON.stringify(ref ? { ...event, referrer: ref } : event),
+      body: JSON.stringify(event),
     }).catch(() => {});
 
     const tasks: Promise<unknown>[] = [opsTask];

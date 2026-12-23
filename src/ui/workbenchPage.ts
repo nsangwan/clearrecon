@@ -652,7 +652,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       justify-content: space-between;
       gap: 0.75rem;
     }
-    #checkout-success-banner[hidden] { display: none; }
+    #use-own { justify-content: center; }
+    #use-own[hidden], #checkout-success-banner[hidden] { display: none; }
     #checkout-success-banner p { margin: 0.2rem 0 0; font-size: 0.88rem; color: var(--ink-muted); }
 
     #license {
@@ -724,19 +725,24 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
     <section id="checkout-success-banner" role="status" aria-live="polite" hidden>
       <div>
-        <strong style="color:var(--emerald);font-size:0.96rem">ClearRecon Pro payment received</strong>
-        <p>Check your Polar receipt email for your license key (<code>CRCN-...</code>) and paste it below to unlock unlimited monthly reconciliations on this workspace.</p>
+        <strong style="color:var(--emerald);font-size:0.96rem">Verify your ClearRecon Pro purchase</strong>
+        <p>Enter your billing email and Polar order or checkout ID, or use the license key from your receipt.</p>
       </div>
       <button type="button" id="checkout-success-dismiss" class="btn">Dismiss</button>
     </section>
 
     <details id="license">
-      <summary>Activate Polar License Key</summary>
+      <summary>Activate Pro with a Polar license key or receipt</summary>
       <form class="field" style="flex-direction:row">
         <input type="password" id="license-key" aria-label="Polar license key" placeholder="CRCN-..." autocomplete="off" required>
         <button type="submit" class="btn btn-emerald">Activate Pro</button>
-        <span id="license-status" role="status"></span>
       </form>
+      <form id="receipt-form" class="field" style="flex-direction:row">
+        <input id="receipt-id" aria-label="Polar order or checkout ID" placeholder="Polar order or checkout ID" autocomplete="off" required>
+        <input id="receipt-email" type="email" aria-label="Billing email" placeholder="Billing email" autocomplete="email" required>
+        <button type="submit" class="btn">Verify receipt</button>
+      </form>
+      <span id="license-status" role="status"></span>
     </details>
 
     <section class="meta-strip" aria-label="Reconciliation context settings">
@@ -825,7 +831,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           <option value="TALLY">TallyPrime Purchase &amp; Debit Note CSV</option>
         </select>
         <button type="button" id="btn-export-csv" class="btn" disabled>
-          Download missing bills &amp; adjustments CSV — imports unrecorded items straight into your ERP
+          Download missing bills &amp; adjustments CSV · Pro
         </button>
       </div>
     </section>
@@ -834,6 +840,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       Paste both exports or pick a one-click sample above. Samples are free.
     </div>
 
+    <button type="button" class="btn btn-emerald" id="use-own" hidden>Use my own statement and ledger</button>
     <section id="proof-section" class="proof-card" hidden aria-labelledby="proof-heading">
       <div class="proof-header">
         <div>
@@ -1058,6 +1065,13 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       const elEntitlement = document.getElementById('entitlement-pill');
       const btnDispute = document.getElementById('btn-create-dispute');
       const btnExport = document.getElementById('btn-export-csv');
+
+      const useOwn = document.getElementById('use-own');
+      useOwn.addEventListener('click', () => {
+        if (!loadedPreset || elStmt.value !== loadedPreset.statementCsv || elLedger.value !== loadedPreset.ledgerCsv) return;
+        location.assign('/?import=1' + (internalRun ? '&internal=1' : ''));
+      });
+      for (const input of [elStmt, elLedger]) input.addEventListener('input', () => { useOwn.hidden = true; });
 
       function setStatus(msg, tone = 'neutral') {
         elStatus.textContent = msg;
@@ -1385,6 +1399,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             return;
           }
 
+          useOwn.hidden = !(loadedPreset && elStmt.value === loadedPreset.statementCsv && elLedger.value === loadedPreset.ledgerCsv);
           currentSessionId = data.sessionId;
           renderEntitlement(data.entitlement);
           renderVendorRules(data.vendorRules);
@@ -1542,7 +1557,14 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             }),
           });
           if (!resp.ok) {
-            setStatus('Could not export ERP missing-bills CSV.', 'error');
+            if (resp.status === 402) {
+              setStatus('ERP CSV export is included in Pro. ', 'neutral');
+              const link = document.createElement('a');
+              link.href = '${CHECKOUT_URL}';
+              link.textContent = 'Pay with Polar · $49/month';
+              elStatus.append(link);
+              elStatus.scrollIntoView({ block: 'center' });
+            } else setStatus('Could not export ERP missing-bills CSV.', 'error');
             return;
           }
           const csvBlob = await resp.blob();
@@ -1555,7 +1577,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           a.remove();
           URL.revokeObjectURL(dlUrl);
           setStatus('Downloaded ' + target + ' missing-bills and variance adjustment CSV.', 'ok');
-          showExportUpgrade(target, currentResult);
+          setStatus('ERP CSV downloaded.', 'ok');
         } catch (err) {
           setStatus('CSV download failed: ' + (err && err.message ? err.message : String(err)), 'error');
         }
@@ -1646,35 +1668,55 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       const license = document.getElementById('license');
       const licenseKey = document.getElementById('license-key');
       const licenseStatus = document.getElementById('license-status');
-      if (params.get('checkout') === 'success') {
-        if (checkoutSuccessBanner) checkoutSuccessBanner.hidden = false;
-        license.open = true;
-        licenseKey.focus();
+      const receipt = document.getElementById('receipt-form');
+      const receiptId = document.getElementById('receipt-id');
+      const email = document.getElementById('receipt-email');
+      const returningId = params.get('checkout_id') || params.get('order_id');
+      if (returningId) {
+        params.delete('checkout_id');
+        params.delete('order_id');
+        history.replaceState(null, '', location.pathname + (params.size ? '?' + params : '') + location.hash);
       }
-      license.querySelector('form').addEventListener('submit', async (event) => {
+      if (params.get('checkout') === 'canceled') {
+        checkoutSuccessBanner.hidden = false;
+        checkoutSuccessBanner.querySelector('strong').textContent = 'Checkout canceled';
+        checkoutSuccessBanner.querySelector('p').textContent = 'Continue reconciling here or return to pricing when ready.';
+      } else if (params.get('checkout') === 'success' || returningId) {
+        checkoutSuccessBanner.hidden = false;
+        license.open = true;
+        receiptId.value = returningId || '';
+        (returningId ? email : licenseKey).focus();
+      } else if (params.get('import') === '1') {
+        elStmt.focus();
+        elStmt.scrollIntoView({ block: 'center' });
+        setStatus('Paste your supplier statement and AP ledger, then run reconciliation.');
+      }
+      license.addEventListener('submit', async (event) => {
         event.preventDefault();
-        const button = license.querySelector('button');
-        if (button.disabled) return;
+        const byReceipt = event.target === receipt;
+        const button = event.target.querySelector('button');
         button.disabled = true;
-        licenseStatus.textContent = 'Checking key…';
+        licenseStatus.textContent = 'Verifying purchase…';
         try {
           const response = await fetch('/api/v1/billing/activate-license', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
-            body: JSON.stringify({ licenseKey: licenseKey.value.trim() }),
+            body: JSON.stringify(byReceipt ? { receiptId: receiptId.value.trim(), email: email.value.trim() } : { licenseKey: licenseKey.value.trim() }),
           });
           const data = await response.json();
           if (!response.ok || !data.ok) {
             licenseStatus.textContent = data.error || 'Activation failed. Please try again.';
-            licenseKey.select();
+            (byReceipt ? receiptId : licenseKey).select();
             return;
           }
+          receipt.reset();
           licenseKey.value = '';
+          checkoutSuccessBanner.hidden = true;
           elEntitlement.textContent = 'PRO Plan Active';
           licenseStatus.textContent = 'Pro is active for this workspace.';
           localStorage.setItem(activatedKey, '1');
         } catch {
-          licenseStatus.textContent = 'Could not verify your key. Please try again.';
+          licenseStatus.textContent = 'Could not verify your purchase. Please try again.';
         } finally {
           button.disabled = false;
         }

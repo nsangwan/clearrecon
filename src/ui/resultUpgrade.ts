@@ -27,7 +27,7 @@ export function renderResultUpgrade(env: Env): string {
         <span style="font-size:0.84rem;color:#cbd5e1">Instant Polar license key by email.</span>
       </div>
       <details id="wise-invoice-panel" style="margin-top:0.95rem;padding-top:0.85rem;border-top:1px solid rgba(255,255,255,0.18)">
-        <summary id="wise-invoice-toggle" data-upgrade-cta="wise-invoice-toggle" data-upgrade-tier="wise_invoice" style="cursor:pointer;font-weight:600;color:#e2e8f0;font-size:0.92rem">
+        <summary id="wise-invoice-toggle" style="cursor:pointer;font-weight:600;color:#e2e8f0;font-size:0.92rem">
           Need a multi-currency Wise B2B invoice? Request an invoice in USD, EUR, GBP, or CAD
         </summary>
         <form id="wise-invoice-form" style="margin-top:0.85rem;display:grid;gap:0.65rem;max-width:680px">
@@ -85,33 +85,7 @@ export function renderResultUpgrade(env: Env): string {
 
 export const resultUpgradeScript = `
   const proPanel = document.getElementById('result-pro');
-  function sendUpgradeIntent(source, tier, currency) {
-    const payload = { action: 'upgrade_click' };
-    if (tier) payload.tier = tier;
-    if (source) payload.source = source;
-    if (currency && ['USD', 'EUR', 'GBP', 'CAD'].includes(currency)) payload.currency = currency;
-    fetch('/api/v1/intent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      keepalive: true,
-    }).catch(() => {});
-  }
-
   if (proPanel) {
-    const leadCurrencyEl = proPanel.querySelector('#lead-currency');
-    const wisePanel = proPanel.querySelector('#wise-invoice-panel');
-    const wiseToggle = proPanel.querySelector('#wise-invoice-toggle');
-    if (wiseToggle) {
-      wiseToggle.addEventListener('click', event => {
-        event.stopPropagation();
-        if (!wisePanel || !wisePanel.open) {
-          const ds = event.currentTarget?.dataset || {};
-          sendUpgradeIntent(ds.upgradeCta || 'wise-invoice-toggle', ds.upgradeTier || 'wise_invoice', leadCurrencyEl?.value);
-        }
-      });
-    }
-
     const leadForm = proPanel.querySelector('#wise-invoice-form');
     const leadStatus = proPanel.querySelector('#lead-status');
     const leadSubmit = proPanel.querySelector('#lead-submit');
@@ -174,7 +148,7 @@ export const resultUpgradeScript = `
       .then(resp => (resp && resp.ok ? resp.json() : null))
       .then(cfg => {
         if (!cfg) return;
-        if (checkoutLink && cfg.checkout?.pro && typeof cfg.checkout.pro === 'string') {
+        if (checkoutLink && !checkoutLink.href.includes("?internal=1") && cfg.checkout?.pro && typeof cfg.checkout.pro === 'string') {
           checkoutLink.href = cfg.checkout.pro;
         }
         if (leadCurrencyEl && Array.isArray(cfg.currencies) && cfg.currencies.length > 0) {

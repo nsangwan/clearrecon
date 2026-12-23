@@ -57,12 +57,14 @@ export function proUpgrade(
   return {
     plan: "ClearRecon Pro ($49/mo)",
     deliverables: [
-      "Unlimited monthly vendor statement reconciliations and batch CSV/PDF imports",
+      "Unlimited monthly vendor reconciliations, batch CSV/PDF imports and ERP CSV exports",
       "75,000 monthly Workers AI PDF extraction tokens",
       "Shareable vendor dispute packets (/dispute/:token) and saved vendor write-off rules",
       "Google Sheets add-on and hosted MCP endpoint",
     ],
     checkoutUrl: CHECKOUT_URL,
+    polarCheckoutUrl: validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL),
+    monthlyUsd: getPublicConfig(env).billing.monthlyUsd,
     ...wiseInvoiceLinks(publicBaseUrl),
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
@@ -71,7 +73,6 @@ export function proUpgrade(
 export function mcpUpgrade(env: Env) {
   return {
     ...proUpgrade(env),
-    monthlyUsd: getPublicConfig(env).billing.monthlyUsd,
     freeLimit: 1,
     freeLimitUnit: "distinct supplier statement per workspace",
     upgradeUrl: CHECKOUT_URL,

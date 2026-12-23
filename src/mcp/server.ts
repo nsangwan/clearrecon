@@ -351,6 +351,7 @@ function invalidToolInput(
     recommendedAction: hint ?? (summary ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply" : "Supply")
       + ' statement and ledger rows with a reference and a nonzero decimal amount, e.g. "1250.00". You can also use amountCents or debit/credit. Include CSV data below the header. Zero and missing amounts produce no lines.',
     minimalExample: exampleArgs,
+    polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
     checkoutUrl: upgrade.checkoutUrl,
     wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
     wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
@@ -553,6 +554,7 @@ export async function handleClearReconMcpPost(
       recommendedAction: "Send a JSON-RPC 2.0 request with method, id and params.",
       minimalExample: { jsonrpc: "2.0", id: 1, method: "tools/call",
         params: { name: "reconcile_vendor_statement", arguments: exampleArgs } },
+      polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
       checkoutUrl: upgrade.checkoutUrl,
       wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
       wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,

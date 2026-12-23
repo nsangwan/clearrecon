@@ -195,7 +195,6 @@ export async function handleIntentRequest(
     );
   }
 
-  let tier: string | undefined;
   if (parsed.tier !== undefined) {
     if (typeof parsed.tier !== "string") {
       return conversionJson({ ok: false, error: "Invalid tier." }, 422, corsHeaders);
@@ -204,10 +203,8 @@ export async function handleIntentRequest(
     if (!trimmed || trimmed.length > 40 || !SLUG_RE.test(trimmed)) {
       return conversionJson({ ok: false, error: "Invalid tier." }, 422, corsHeaders);
     }
-    tier = trimmed;
   }
 
-  let source: string | undefined;
   if (parsed.source !== undefined) {
     if (typeof parsed.source !== "string") {
       return conversionJson({ ok: false, error: "Invalid source." }, 422, corsHeaders);
@@ -216,7 +213,6 @@ export async function handleIntentRequest(
     if (!trimmed || trimmed.length > 80 || !SINGLE_LINE_RE.test(trimmed)) {
       return conversionJson({ ok: false, error: "Invalid source." }, 422, corsHeaders);
     }
-    source = trimmed;
   }
 
   let currency: BillingCurrency | undefined;
@@ -232,23 +228,12 @@ export async function handleIntentRequest(
     currency = parsedCurrency;
   }
 
-  const internal = request.headers.get("X-PiStack-Internal") === "1";
-  if (!internal) {
-    const context = [tier, source, currency].filter(Boolean).join(":") || "upgrade_click";
-    emitOps(ctx, request, {
-      app: OPS_APP,
-      kind: "funnel",
-      stage: "upgrade_click",
-      route: "/api/v1/intent",
-      context,
-    });
-  }
-
+  // Legacy clients may still post intent. Only the checkout redirect counts.
   return conversionJson(
     {
       ok: true,
       action: "upgrade_click",
-      recorded: !internal,
+      recorded: false,
     },
     200,
     corsHeaders
