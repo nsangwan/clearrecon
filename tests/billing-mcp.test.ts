@@ -142,6 +142,34 @@ it("links verified license customers to metadata-free refunds and rejects stale 
   expect((await send("/api/v1/reconcile", rows("B"), auth)).status).toBe(401);
 });
 
+it("publishes the same Pro terms and recovery instructions for both MCP tools", async () => {
+  const { rpc } = fixture();
+  const headers = { "X-PiStack-Probe": "1" };
+  const { upgrade } = (await rpc({}, headers, reconcile, "initialize")).result._meta;
+  expect(upgrade).toMatchObject({
+    plan: "ClearRecon Pro ($49/mo)", monthlyUsd: 49, freeLimit: 1,
+    freeLimitUnit: "distinct supplier statement per workspace",
+    checkoutUrl: origin + "/checkout/pro", upgradeUrl: origin + "/checkout/pro",
+    wiseB2bInvoiceUrl: origin + "/pricing#upgrade-pro", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead",
+    invoicePlans: { teamMonthlyUsd: 149, enterprise: "custom" },
+    access: expect.stringContaining("Authorization: Bearer <Polar license key>"),
+    recovery: expect.stringContaining("POST /api/v1/billing/activate-license"),
+  });
+  const { result } = await rpc({}, headers, reconcile, "tools/list");
+  expect(result._meta.upgrade).toEqual(upgrade);
+  expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual([reconcile, summary]);
+  for (const { name, description } of result.tools) {
+    for (const text of [
+      "Free demos and 1 distinct supplier statement per workspace", upgrade.plan, upgrade.checkoutUrl,
+      "Wise B2B", upgrade.wiseB2bInvoiceUrl, upgrade.wiseB2bInvoiceEndpoint, "Team $149/mo", "Enterprise custom",
+      upgrade.access, upgrade.recovery, "X-Workspace-Id", "licenseKey", "email", "receiptId", "Polar order ID or checkout ID",
+    ]) expect(description).toContain(text);
+    expect((await rpc(rows("A"), headers, name)).result._meta.upgrade).toEqual(upgrade);
+    expect((await rpc({}, headers, name)).error.data._meta.upgrade).toEqual(upgrade);
+    expect((await rpc(rows("B"), headers, name)).error.data._meta.upgrade).toEqual(upgrade);
+  }
+});
+
 it("keeps discovery and malformed inputs out of storage and telemetry and returns upgrade links", async () => {
   const { rpc, objects } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());

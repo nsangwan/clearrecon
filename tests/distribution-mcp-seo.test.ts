@@ -2,6 +2,7 @@ import registry from "../server.json";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildClearReconMcpManifest, buildClearReconMcpServerCard, renderLlmsTxt,
   CLEARRECON_CANONICAL_ORIGIN,
   CLEARRECON_INDEXNOW_KEY,
   CLEARRECON_SITEMAP_ENTRIES,
@@ -527,4 +528,16 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(await indexNowRes.text()).toBe(CLEARRECON_INDEXNOW_KEY);
     expect(CLEARRECON_INDEXNOW_KEY).toMatch(/^[0-9a-f]{32}$/);
   });
+});
+
+it("uses the configured Pro price throughout MCP discovery", () => {
+  const env = { PRO_PRICE_MONTHLY_USD: "59" } as unknown as Env;
+  const manifest = buildClearReconMcpManifest(env);
+  const card = buildClearReconMcpServerCard(env);
+  expect(manifest.authentication.proTier.priceMonthlyUsd).toBe(59);
+  expect(card.pricing.proPlan).toBe("ClearRecon Pro ($59/mo)");
+  expect(card._meta.upgrade).toEqual(manifest._meta.upgrade);
+  expect(card.tools).toEqual(manifest.tools);
+  for (const tool of card.tools) expect(tool.description).toContain(card.pricing.proPlan);
+  expect(renderLlmsTxt(env)).toContain(card.pricing.proPlan);
 });

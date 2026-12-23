@@ -54,8 +54,9 @@ export function proUpgrade(
   env: Env,
   publicBaseUrl = CLEARRECON_CANONICAL_ORIGIN
 ) {
+  const { monthlyUsd } = getPublicConfig(env).billing;
   return {
-    plan: "ClearRecon Pro ($49/mo)",
+    plan: `ClearRecon Pro ($${monthlyUsd}/mo)`,
     deliverables: [
       "Unlimited monthly vendor reconciliations, batch CSV/PDF imports and ERP CSV exports",
       "75,000 monthly Workers AI PDF extraction tokens",
@@ -64,7 +65,7 @@ export function proUpgrade(
     ],
     checkoutUrl: CHECKOUT_URL,
     polarCheckoutUrl: validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL),
-    monthlyUsd: getPublicConfig(env).billing.monthlyUsd,
+    monthlyUsd,
     ...wiseInvoiceLinks(publicBaseUrl),
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
@@ -76,6 +77,8 @@ export function mcpUpgrade(env: Env) {
     freeLimit: 1,
     freeLimitUnit: "distinct supplier statement per workspace",
     upgradeUrl: CHECKOUT_URL,
-    access: "Send X-Workspace-Id for repeat runs or Authorization: Bearer <Polar license key> for Pro.",
+    invoicePlans: { teamMonthlyUsd: 149, enterprise: "custom" },
+    access: "Reuse X-Workspace-Id across requests. For Pro, send Authorization: Bearer <Polar license key>.",
+    recovery: 'Pro activation or recovery via POST /api/v1/billing/activate-license with the same X-Workspace-Id and JSON {"licenseKey":"<Polar license key>"} or {"email":"<purchase email>","receiptId":"<Polar order ID or checkout ID>"}.',
   };
 }
