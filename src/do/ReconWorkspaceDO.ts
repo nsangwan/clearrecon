@@ -18,6 +18,7 @@ import {
   generateSecureHexToken,
   WorkspaceStore,
   type DisputePacket,
+  type PackCredit,
   type StoredReconSession,
   type SupplierResponseNote,
   type WorkspaceEntitlement,
@@ -154,6 +155,100 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
       WHERE digest = ? AND (revoked IS NULL OR paid > revoked)`, key).toArray()[0]?.customer;
   }
 
+  private packReceiptStore() {
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS pack_receipts (digest TEXT PRIMARY KEY, customer TEXT NOT NULL, order_key TEXT NOT NULL, paid INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS pack_revocations (order_key TEXT PRIMARY KEY, revoked INTEGER NOT NULL)");
+    return sql;
+  }
+
+  async invalidatePackReceipt(orderKey: string, occurred: number) {
+    this.packReceiptStore().exec(
+      `INSERT INTO pack_revocations VALUES (?, ?) ON CONFLICT(order_key)
+       DO UPDATE SET revoked = MAX(revoked, excluded.revoked)`,
+      orderKey,
+      occurred
+    );
+  }
+
+  async packReceiptLookup(key: string, order?: { customer: string; orderKey: string; paid: number }): Promise<{ customer: string; orderKey: string } | null> {
+    const sql = this.packReceiptStore();
+    if (order) {
+      sql.exec("INSERT OR IGNORE INTO pack_receipts VALUES (?, ?, ?, ?)", key, order.customer, order.orderKey, order.paid);
+    }
+    const row = sql.exec<{ customer: string; order_key: string }>(
+      `SELECT r.customer, r.order_key FROM pack_receipts r
+       LEFT JOIN pack_revocations rev ON rev.order_key = r.order_key
+       WHERE r.digest = ? AND (rev.revoked IS NULL OR r.paid > rev.revoked)`,
+      key
+    ).toArray()[0];
+    return row ? { customer: row.customer, orderKey: row.order_key } : null;
+  }
+
+  async getPackCredit(orderKey: string): Promise<PackCredit | null> {
+    return this.store.getPackCredit(orderKey);
+  }
+
+  async grantPackCredit(input: Parameters<WorkspaceStore["grantPackCredit"]>[0]) {
+    return this.store.grantPackCredit(input);
+  }
+
+  async revokePackCredit(orderKey: string, revokedAt: number): Promise<boolean> {
+    return this.store.revokePackCredit(orderKey, revokedAt);
+  }
+
+  async revokeCustomerPackCredits(customerId: string, revokedAt: number): Promise<number> {
+    return this.store.revokeCustomerPackCredits(customerId, revokedAt);
+  }
+
+  async redeemPackCreditAtomic(orderKey: string, sessionId: string, redeemedAt = Date.now()): Promise<boolean> {
+    return this.store.redeemPackCreditAtomic(orderKey, sessionId, redeemedAt);
+  }
+
+  async redeemExportCredit(workspaceId: string, sessionId: string): Promise<{ allowed: boolean; orderKey?: string; alreadyRedeemedForSession?: boolean; entitlement: WorkspaceEntitlement }> {
+    await this.refreshPolar(workspaceId);
+    const localCredits = this.store.listPackCredits().filter((c) => c.revokedAt == null);
+
+    // First, allow idempotent re-export of the exact session that already redeemed an unrevoked credit.
+    const existingForSession = localCredits.find((c) => c.redeemedAt != null && c.sessionId === sessionId);
+    if (existingForSession) {
+      if (existingForSession.customerId) {
+        const auth = await this.env.RECON_WORKSPACE.getByName("polar:" + existingForSession.customerId).getPackCredit(existingForSession.orderKey);
+        if (auth && auth.revokedAt != null) {
+          this.store.syncPackCredit(auth);
+        } else {
+          return { allowed: true, orderKey: existingForSession.orderKey, alreadyRedeemedForSession: true, entitlement: this.store.getEntitlement(workspaceId) };
+        }
+      } else {
+        return { allowed: true, orderKey: existingForSession.orderKey, alreadyRedeemedForSession: true, entitlement: this.store.getEntitlement(workspaceId) };
+      }
+    }
+
+    // Next, try to atomically claim an available credit (authoritative polar:<customerId> DO first when linked).
+    const candidates = localCredits
+      .filter((c) => c.redeemedAt == null)
+      .sort((a, b) => a.grantedAt - b.grantedAt);
+    const now = Date.now();
+    for (const candidate of candidates) {
+      if (candidate.customerId) {
+        const polarStub = this.env.RECON_WORKSPACE.getByName("polar:" + candidate.customerId);
+        const claimed = await polarStub.redeemPackCreditAtomic(candidate.orderKey, sessionId, now);
+        const auth = await polarStub.getPackCredit(candidate.orderKey);
+        if (auth) this.store.syncPackCredit(auth);
+        if (claimed) {
+          this.store.redeemPackCreditAtomic(candidate.orderKey, sessionId, now);
+          return { allowed: true, orderKey: candidate.orderKey, entitlement: this.store.getEntitlement(workspaceId) };
+        }
+        continue;
+      }
+      if (this.store.redeemPackCreditAtomic(candidate.orderKey, sessionId, now)) {
+        return { allowed: true, orderKey: candidate.orderKey, entitlement: this.store.getEntitlement(workspaceId) };
+      }
+    }
+
+    return { allowed: false, entitlement: this.store.getEntitlement(workspaceId) };
+  }
+
   async getPolarState() {
     return this.store.getPolarState();
   }
@@ -162,15 +257,23 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
   // customer identity established by Polar, never a client-provided customer ID.
   private async refreshPolar(workspaceId: string) {
     const current = this.store.getPolarState();
-    if (!current?.customerId) return;
-    const latest = await this.env.RECON_WORKSPACE.getByName("polar:" + current.customerId).getPolarState();
-    if (latest && (latest.occurred > current.occurred ||
-        (latest.occurred === current.occurred && !latest.active && current.active)) &&
-        this.store.getPolarState()?.customerId === current.customerId) {
-      this.store.applyBillingWebhook({
-        provider: "polar", eventId: "sync:" + latest.occurred + ":" + latest.active,
-        eventType: "customer.sync", workspaceId, polar: latest,
-      });
+    if (current?.customerId) {
+      const latest = await this.env.RECON_WORKSPACE.getByName("polar:" + current.customerId).getPolarState();
+      if (latest && (latest.occurred > current.occurred ||
+          (latest.occurred === current.occurred && !latest.active && current.active)) &&
+          this.store.getPolarState()?.customerId === current.customerId) {
+        this.store.applyBillingWebhook({
+          provider: "polar", eventId: "sync:" + latest.occurred + ":" + latest.active,
+          eventType: "customer.sync", workspaceId, polar: latest,
+        });
+      }
+    }
+    const credits = this.store.listPackCredits().filter((c) => c.customerId && c.revokedAt == null);
+    for (const credit of credits) {
+      const auth = await this.env.RECON_WORKSPACE.getByName("polar:" + credit.customerId).getPackCredit(credit.orderKey);
+      if (auth && (auth.revokedAt !== credit.revokedAt || auth.redeemedAt !== credit.redeemedAt)) {
+        this.store.syncPackCredit(auth);
+      }
     }
   }
 
@@ -218,7 +321,7 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
         ok: false,
         code: "PAYWALL_UPGRADE_REQUIRED",
         message:
-          "Your free 1st vendor statement reconciliation has been used on this workspace. Upgrade to ClearRecon Pro ($49/mo — vs Lightyear £130–£279/mo) for unlimited supplier statements, learned vendor rules, and Google Sheets sync.",
+          "Your free 1st vendor statement reconciliation has been used on this workspace. Get a $19 One-Time Pack (single-period credit, zero auto-renewal) or upgrade to ClearRecon Pro ($49/mo) for unlimited supplier statements, learned vendor rules, and Google Sheets sync.",
         entitlement: usage.entitlement,
       };
     }

@@ -7,24 +7,28 @@ function escAttr(value: string): string {
 export function renderResultUpgrade(env: Env): string {
   const pro = proUpgrade(env);
   const href = escAttr(pro.checkoutUrl);
+  const pack19Href = escAttr(pro.pack19CheckoutUrl);
   const currencyOptions = BILLING_CURRENCIES.map(
     (ccy) => `<option value="${ccy}">${ccy}</option>`
   ).join("");
   return `
     <aside id="result-pro" hidden style="margin-top:1.1rem;padding:1.25rem;border-radius:12px;background:#102e40;color:#ffffff;overflow-wrap:anywhere">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0.5rem">
-        <strong style="font-size:1.12rem">${pro.plan}</strong>
+        <strong style="font-size:1.12rem">${pro.pack19Plan} or ${pro.plan}</strong>
         <span style="font-size:0.84rem;color:#cbd5e1;font-variant-numeric:tabular-nums">Card checkout or Wise B2B invoice (USD · EUR · GBP · CAD)</span>
       </div>
       <div id="result-context" style="margin-top:0.45rem;color:#99f6e4;font-weight:600;font-variant-numeric:tabular-nums"></div>
       <ul style="margin:0.65rem 0 0.9rem;padding-left:1.2rem;font-size:0.9rem;color:#e2e8f0">
+        <li style="margin-bottom:0.2rem"><strong>$19 One-Time Pack:</strong> ${pro.pack19Deliverables}</li>
         ${pro.deliverables.map((item) => `<li style="margin-bottom:0.2rem">${item}</li>`).join("")}
         <li><code style="background:transparent;color:#ffffff">${pro.mcpEndpoint}</code></li>
       </ul>
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.75rem">
+        <a id="result-pack19-checkout" href="${pack19Href}" data-upgrade-cta="post-recon-pack19" data-upgrade-tier="pack19"
+           style="display:inline-block;padding:0.7rem 1.05rem;border-radius:8px;background:#99f6e4;color:#102e40;font-weight:700;text-decoration:none">Buy $19 One-Time Pack (No renewal)</a>
         <a id="result-pro-checkout" href="${href}" data-upgrade-cta="post-recon-result" data-upgrade-tier="pro"
-           style="display:inline-block;padding:0.7rem 1.05rem;border-radius:8px;background:#99f6e4;color:#102e40;font-weight:700;text-decoration:none">Upgrade to ClearRecon Pro · $49/mo</a>
-        <span style="font-size:0.84rem;color:#cbd5e1">Instant Polar license key by email.</span>
+           style="display:inline-block;padding:0.7rem 1.05rem;border-radius:8px;border:1px solid #99f6e4;color:#ffffff;font-weight:600;text-decoration:none">Or go Pro · $49/mo unlimited</a>
+        <span style="font-size:0.84rem;color:#cbd5e1">Instant Polar receipt or license key by email.</span>
       </div>
       <details id="wise-invoice-panel" style="margin-top:0.95rem;padding-top:0.85rem;border-top:1px solid rgba(255,255,255,0.18)">
         <summary id="wise-invoice-toggle" style="cursor:pointer;font-weight:600;color:#e2e8f0;font-size:0.92rem">
@@ -142,12 +146,16 @@ export const resultUpgradeScript = `
   function hydrateConversionConfig() {
     if (configLoaded || !proPanel || typeof fetch !== 'function') return;
     configLoaded = true;
-    const checkoutLink = proPanel.querySelector('[data-upgrade-cta="post-recon-result"]') || proPanel.querySelector('[data-upgrade-cta]');
+    const checkoutLink = proPanel.querySelector('[data-upgrade-cta="post-recon-result"]') || proPanel.querySelector('[data-upgrade-cta="post-recon-pack19"]');
+    const pack19Link = proPanel.querySelector('#result-pack19-checkout');
     const leadCurrencyEl = proPanel.querySelector('#lead-currency');
     Promise.resolve(fetch('/api/v1/config'))
       .then(resp => (resp && resp.ok ? resp.json() : null))
       .then(cfg => {
         if (!cfg) return;
+        if (pack19Link && !pack19Link.href.includes("?internal=1") && cfg.checkout?.pack19 && typeof cfg.checkout.pack19 === 'string') {
+          pack19Link.href = cfg.checkout.pack19;
+        }
         if (checkoutLink && !checkoutLink.href.includes("?internal=1") && cfg.checkout?.pro && typeof cfg.checkout.pro === 'string') {
           checkoutLink.href = cfg.checkout.pro;
         }

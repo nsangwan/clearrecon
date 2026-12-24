@@ -2,8 +2,8 @@ import { checkBothSides, ImportError, importHelp } from "./engine/imports";
 import { priceFeedback } from "./priceFeedback";
 import { runCapture } from "./runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
-import { POLAR_ORG_ID, recoverReceipt, receiptKey, POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, checkLicense, polarState } from "./polar";
-import { CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
+import { POLAR_ORG_ID, recoverReceipt, recoverPack19Receipt, receiptKey, POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, getPack19ProductId, checkLicense, polarState } from "./polar";
+import { CHECKOUT_URL, PACK19_CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
@@ -190,7 +190,10 @@ const router = {
     function htmlResponse(html: string): Response {
       const beacon = '<script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>';
       const internal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || synthetic(request);
-      if (internal) html = html.replaceAll(CHECKOUT_URL, CHECKOUT_URL + "?internal=1");
+      if (internal) {
+        html = html.replaceAll(CHECKOUT_URL, CHECKOUT_URL + "?internal=1");
+        html = html.replaceAll(PACK19_CHECKOUT_URL, PACK19_CHECKOUT_URL + "?internal=1");
+      }
       const skip = internal || pathname.startsWith("/dispute/");
       html = html.replace(beacon, skip ? "" : `<script>
         (() => {
@@ -255,6 +258,24 @@ const router = {
       // =====================================================================
       // HTML PAGES: /, SEO ERP Pages, /pricing, /sheets-addon, /privacy, /terms, /support, /dispute/:token
       // =====================================================================
+      if (/^\/(?:api\/)?checkout\/pack19\/?$/.test(pathname)) {
+        if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
+        const location = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_PACK19_URL"));
+        if (!location) {
+          const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
+            ? jsonResponse({ error: "Checkout unavailable.", upgrade: proUpgrade(env) }, 503)
+            : htmlResponse(renderInvoiceFallback());
+          response.headers.set("Cache-Control", "no-store");
+          response.headers.set("Vary", "Accept");
+          return response;
+        }
+        const headers = new Headers({ Location: location, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
+        if (isCheckoutClick(request)) {
+          report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pack19", context: "pack19" });
+          headers.set("Set-Cookie", "__Host-clearrecon_checkout=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
+        }
+        return new Response(null, { status: 307, headers });
+      }
       if (/^\/(api\/)?checkout(?:\/(?:pro|monthly|pro-monthly|polar))?\/?$/.test(pathname)) {
         if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
         const location = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_CHECKOUT_URL"));
@@ -468,6 +489,29 @@ const router = {
           return jsonResponse({ ok: false, error: "Polar is unavailable. Try again shortly." }, 503);
         }
         if (!valid) {
+          if (!key) {
+            const pack = await recoverPack19Receipt(env, body?.receiptId, body?.email).catch(() => null);
+            if (pack) {
+              const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+              await wsStub.grantPackCredit({
+                orderKey: pack.orderKey,
+                customerId: pack.customerId,
+                grantedAt: pack.credit.grantedAt,
+                boundFingerprint: pack.credit.boundFingerprint,
+                redeemedAt: pack.credit.redeemedAt,
+                revokedAt: pack.credit.revokedAt,
+                sessionId: pack.credit.sessionId,
+              });
+              const status = await wsStub.getStatus(workspaceId);
+              return jsonResponse({
+                ok: true,
+                workspaceId,
+                plan: status.entitlement.plan === "PRO" ? "pro" : "pack19",
+                packCreditsRemaining: status.entitlement.packCreditsRemaining,
+                orderKey: pack.orderKey,
+              });
+            }
+          }
           return jsonResponse(
             {
               ok: false,
@@ -475,6 +519,7 @@ const router = {
                 "Payment not verified. Check your receipt ID and email, retry shortly or use your Polar license key.",
               upgrade: proUpgrade(env),
               checkoutUrl: CHECKOUT_URL,
+              pack19CheckoutUrl: PACK19_CHECKOUT_URL,
             },
             402
           );
@@ -756,6 +801,7 @@ const router = {
               message: rpcRes.message,
               entitlement: rpcRes.entitlement,
               checkoutUrl: CHECKOUT_URL,
+              pack19CheckoutUrl: PACK19_CHECKOUT_URL,
               upgrade: proUpgrade(env, publicBaseUrl),
             },
             402
@@ -975,14 +1021,6 @@ const router = {
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/export-csv") {
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-        if (request.headers.has("authorization")) {
-          const license = await verifyBearer();
-          if (!license) return jsonResponse({ ok: false, error: "Could not validate Polar license." },
-            license === undefined ? 503 : 401);
-        } else if ((await wsStub.getStatus(workspaceId)).entitlement.plan !== "PRO") {
-          return jsonResponse({ ok: false, error: "ERP CSV export requires ClearRecon Pro ($49/month).",
-            checkoutUrl: CHECKOUT_URL, upgrade: proUpgrade(env) }, 402);
-        }
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           sessionId?: string;
@@ -991,6 +1029,32 @@ const router = {
         };
         const target: CsvExportTarget =
           body.target === "QUICKBOOKS_ONLINE" || body.target === "TALLY" ? body.target : "XERO";
+
+        let redeemedCredit = false;
+        if (request.headers.has("authorization")) {
+          const license = await verifyBearer();
+          if (!license) return jsonResponse({ ok: false, error: "Could not validate Polar license." },
+            license === undefined ? 503 : 401);
+        } else if ((await wsStub.getStatus(workspaceId)).entitlement.plan !== "PRO") {
+          const creditSessionKey =
+            typeof body.sessionId === "string" && body.sessionId.trim()
+              ? body.sessionId.trim()
+              : "inline:" + (await computeStatementFingerprint(
+                  body.result?.vendorName || "Supplier",
+                  body.result?.unmatched?.map((u) => u.line) ?? []
+                ));
+          const redemption = await wsStub.redeemExportCredit(workspaceId, creditSessionKey);
+          if (!redemption.allowed) {
+            return jsonResponse({
+              ok: false,
+              error: "ERP CSV export requires a $19 One-Time Pack credit or ClearRecon Pro ($49/month).",
+              checkoutUrl: CHECKOUT_URL,
+              pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+              upgrade: proUpgrade(env),
+            }, 402);
+          }
+          redeemedCredit = !redemption.alreadyRedeemedForSession;
+        }
 
         let result = body.result;
         if (!result && body.sessionId) {
@@ -1013,6 +1077,7 @@ const router = {
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
             "Content-Disposition": `attachment; filename="clearrecon-${target.toLowerCase()}-adjustments.csv"`,
+            ...(redeemedCredit ? { "X-ClearRecon-Credit-Redeemed": "1" } : {}),
             ...CORS_HEADERS,
           },
         });
@@ -1096,12 +1161,90 @@ const router = {
           const orgs = [payload.organization_id, data.organization_id, customer?.organization_id,
             product?.organization_id, benefit?.organization_id, subscription?.organization_id,
             subscription?.product?.organization_id];
-          const scoped = eventType === "benefit_grant.revoked" || eventType === "license_key.revoked"
+          const pack19ProductId = getPack19ProductId(env);
+          const isPack19Product = products.includes(pack19ProductId) &&
+            !products.some(id => id != null && id !== pack19ProductId);
+          const isProScoped = eventType === "benefit_grant.revoked" || eventType === "license_key.revoked"
             ? benefits.includes(POLAR_BENEFIT_ID) : products.includes(POLAR_PRODUCT_ID);
-          if (!scoped || orgs.some(id => id != null && id !== POLAR_ORG_ID) ||
-              products.some(id => id != null && id !== POLAR_PRODUCT_ID) ||
-              benefits.some(id => id != null && id !== POLAR_BENEFIT_ID) ||
+          if (orgs.some(id => id != null && id !== POLAR_ORG_ID) ||
               [customer?.id, subscription?.customer_id].some(id => id != null && id !== customerId)) {
+            return jsonResponse({ ok: true, ignored: "other_product" });
+          }
+
+          if (isPack19Product) {
+            const occurred = typeof payload.timestamp === "string" ? Date.parse(payload.timestamp) : Date.now();
+            if (!Number.isFinite(occurred)) return jsonResponse({ ok: true, ignored: "unhandled_event" });
+            const orderId = typeof data.id === "string" && data.id
+              ? data.id
+              : typeof data.order_id === "string" && data.order_id
+                ? data.order_id
+                : verification.eventId;
+            const orderKey = "pack19:" + orderId;
+
+            if (eventType === "order.paid") {
+              if (data.paid === false || (data.status != null && data.status !== "paid")) {
+                return jsonResponse({ ok: true, ignored: "unhandled_event" });
+              }
+              let duplicate = false;
+              if (customerId) {
+                const granted = await env.RECON_WORKSPACE.getByName("polar:" + customerId).grantPackCredit({
+                  orderKey, customerId, grantedAt: occurred,
+                });
+                duplicate = granted.duplicate;
+              }
+              if (target) {
+                const granted = await env.RECON_WORKSPACE.getByName("ws:" + target).grantPackCredit({
+                  orderKey, customerId: customerId ?? null, grantedAt: occurred,
+                });
+                duplicate = duplicate || granted.duplicate;
+              }
+              const telemetryKey = typeof data.id === "string" && data.id
+                ? "order:" + data.id : "event:" + verification.eventId;
+              await env.RECON_WORKSPACE.getByName("telemetry:polar").enqueuePaidOrder(telemetryKey);
+              if (customerId) {
+                for (const id of [data.id, data.checkout_id]) {
+                  const digest = await receiptKey(id, customer?.email ?? data.customer_email);
+                  if (digest) {
+                    await env.RECON_WORKSPACE.getByName("receipts:polar").packReceiptLookup(digest, {
+                      customer: customerId, orderKey, paid: occurred,
+                    });
+                  }
+                }
+              }
+              const ent = target ? (await env.RECON_WORKSPACE.getByName("ws:" + target).getStatus(target)).entitlement : undefined;
+              return jsonResponse({ ok: true, provider, product: "pack19", duplicate, entitlement: ent });
+            }
+
+            if (eventType === "order.refunded") {
+              if (typeof data.refunded_amount === "number" && typeof data.total_amount === "number" &&
+                  data.refunded_amount < data.total_amount) {
+                return jsonResponse({ ok: true, ignored: "unhandled_event" });
+              }
+              await env.RECON_WORKSPACE.getByName("receipts:polar").invalidatePackReceipt(orderKey, occurred);
+              if (customerId) {
+                const polarStub = env.RECON_WORKSPACE.getByName("polar:" + customerId);
+                const exact = await polarStub.revokePackCredit(orderKey, occurred);
+                if (!exact && !data.id && !data.order_id) {
+                  await polarStub.revokeCustomerPackCredits(customerId, occurred);
+                }
+              }
+              if (target) {
+                const wsStub = env.RECON_WORKSPACE.getByName("ws:" + target);
+                const exact = await wsStub.revokePackCredit(orderKey, occurred);
+                if (!exact && customerId && !data.id && !data.order_id) {
+                  await wsStub.revokeCustomerPackCredits(customerId, occurred);
+                }
+              }
+              const ent = target ? (await env.RECON_WORKSPACE.getByName("ws:" + target).getStatus(target)).entitlement : undefined;
+              return jsonResponse({ ok: true, provider, product: "pack19", duplicate: false, entitlement: ent });
+            }
+
+            return jsonResponse({ ok: true, ignored: "unhandled_event" });
+          }
+
+          if (!isProScoped ||
+              products.some(id => id != null && id !== POLAR_PRODUCT_ID) ||
+              benefits.some(id => id != null && id !== POLAR_BENEFIT_ID)) {
             return jsonResponse({ ok: true, ignored: "other_product" });
           }
           const polar = polarState(eventType, { ...data, customer_id: customerId }, payload.timestamp);

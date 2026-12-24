@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import worker, { ReconWorkspaceDO } from "../src/index";
-import { POLAR_BENEFIT_ID, POLAR_PRODUCT_ID } from "../src/polar";
+import { POLAR_BENEFIT_ID, POLAR_PACK19_PRODUCT_ID, POLAR_PRODUCT_ID } from "../src/polar";
 import { computeHmacSha256 } from "../src/webhooks/verify";
 import { createNodeSqliteStorage } from "./helpers/sqliteMock";
 
 const origin = "https://clearrecon.pistacks.com";
 const checkout = "https://buy.polar.sh/polar_cl_test";
+const pack19Checkout = "https://buy.polar.sh/polar_cl_pack19_test";
 const hook = "/api/webhooks/polar";
 const secret = "test-only";
 const auth = { Authorization: "Bearer test-license" };
@@ -22,7 +23,10 @@ function fixture() {
   };
   const objects = new Map<string, ReconWorkspaceDO>();
   const env = {
-    POLAR_CHECKOUT_URL: checkout, POLAR_WEBHOOK_SECRET: secret,
+    POLAR_CHECKOUT_URL: checkout,
+    POLAR_PACK19_URL: pack19Checkout,
+    POLAR_PACK19_PRODUCT_ID,
+    POLAR_WEBHOOK_SECRET: secret,
     RECON_WORKSPACE: { getByName(name: string) {
       if (!objects.has(name)) objects.set(name, new ReconWorkspaceDO({
         storage: name === "telemetry:polar" ? storage : { sql: createNodeSqliteStorage() },
@@ -423,4 +427,97 @@ it("keeps internal checkout links excluded after navigation", async () => {
     expect(response.status).toBe(307);
     expect(response.headers.has("set-cookie")).toBe(false);
   }
+});
+
+it("redirects /checkout/pack19 with Fetch Metadata tracking and exposes pack19 in MCP & server card", async () => {
+  const { send, rpc } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+
+  const first = await send("/checkout/pack19", undefined, navigation, "GET");
+  expect(first.status).toBe(307);
+  expect(first.headers.get("location")).toBe(pack19Checkout);
+  expect(first.headers.get("cache-control")).toBe("no-store");
+  expect(first.headers.get("set-cookie")).toBe("__Host-clearrecon_checkout=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toMatchObject({
+    stage: "upgrade_click", route: "/checkout/pack19", context: "pack19",
+  });
+
+  const deduped = await send("/checkout/pack19", undefined, {
+    ...navigation, cookie: "__Host-clearrecon_checkout=1",
+  }, "GET");
+  expect(deduped.status).toBe(307);
+  expect(deduped.headers.has("set-cookie")).toBe(false);
+  expect(spy).toHaveBeenCalledTimes(1);
+
+  const cardRes = await send("/.well-known/mcp/server-card.json", undefined, {}, "GET");
+  expect(cardRes.status).toBe(200);
+  expect(cardRes.headers.has("set-cookie")).toBe(false);
+  const card = await cardRes.json() as any;
+  expect(card.pricing.pack19CheckoutUrl).toBe(origin + "/checkout/pack19");
+
+  const list = await rpc({}, { "X-PiStack-Probe": "1" }, reconcile, "tools/list");
+  expect(list.result._meta.upgrade.pack19CheckoutUrl).toBe(origin + "/checkout/pack19");
+  for (const tool of list.result.tools) {
+    expect(tool.description).toContain("$19");
+    expect(tool.description).toContain("/checkout/pack19");
+  }
+});
+
+it("handles $19 pack credit grant, idempotency, atomic single export redemption, receipt recovery, and refund revocation", async () => {
+  const { send, event } = fixture();
+  const email = "buyer@example.com";
+  const orderId = "order_pack19_0123456789";
+  const checkoutId = "chk_pack19_0123456789";
+  const order = {
+    id: orderId,
+    checkout_id: checkoutId,
+    product_id: POLAR_PACK19_PRODUCT_ID,
+    customer_id: "c_pack",
+    customer: { id: "c_pack", email },
+    metadata: { workspace_id: "ws_test" },
+  };
+
+  // Run 1st free statement and a 2nd session via REST after grant
+  const s1 = await (await send("/api/v1/reconcile", rows("A"))).json() as any;
+  expect((await send("/api/v1/export-csv", { sessionId: s1.sessionId })).status).toBe(402);
+
+  // Grant $19 pack credit (duplicate delivery must be idempotent)
+  const g1 = await event("order.paid", order, 0, "evt_pack_1");
+  expect(g1).toMatchObject({ ok: true, product: "pack19", duplicate: false, entitlement: { plan: "FREE", packCreditsRemaining: 1 } });
+  const g2 = await event("order.paid", order, 0, "evt_pack_1");
+  expect(g2).toMatchObject({ ok: true, product: "pack19", duplicate: true, entitlement: { plan: "FREE", packCreditsRemaining: 1 } });
+
+  // Running 2nd distinct statement works using the pack credit
+  const s2 = await (await send("/api/v1/reconcile", rows("B"))).json() as any;
+  expect(s2.ok).toBe(true);
+  // 3rd distinct statement without a second credit is blocked
+  expect((await send("/api/v1/reconcile", rows("C"))).status).toBe(402);
+
+  // Concurrent exports for two DIFFERENT sessions: only ONE may redeem the single credit!
+  const [e1, e2] = await Promise.all([
+    send("/api/v1/export-csv", { sessionId: s1.sessionId }),
+    send("/api/v1/export-csv", { sessionId: s2.sessionId }),
+  ]);
+  const statuses = [e1.status, e2.status].sort();
+  expect(statuses).toEqual([200, 402]);
+  const winnerRes = e1.status === 200 ? e1 : e2;
+  const winnerSessionId = e1.status === 200 ? s1.sessionId : s2.sessionId;
+  expect(winnerRes.headers.get("X-ClearRecon-Credit-Redeemed")).toBe("1");
+
+  // Idempotent re-export of the SAME winning session succeeds without extra credits
+  expect((await send("/api/v1/export-csv", { sessionId: winnerSessionId })).status).toBe(200);
+
+  // Receipt recovery on a fresh workspace works for unrevoked pack order
+  const recOk = await send("/api/v1/billing/activate-license", { receiptId: checkoutId, email }, { "X-Workspace-Id": "ws_other" });
+  expect(recOk.status).toBe(200);
+  expect(await recOk.json()).toMatchObject({ ok: true, plan: "pack19" });
+
+  // Partial refund keeps credit valid; full refund revokes everywhere
+  await event("order.refunded", { ...order, total_amount: 1900, refunded_amount: 500 }, 500, "evt_pack_part");
+  expect((await send("/api/v1/export-csv", { sessionId: winnerSessionId })).status).toBe(200);
+
+  await event("order.refunded", { ...order, total_amount: 1900, refunded_amount: 1900 }, 1000, "evt_pack_ref");
+  expect((await send("/api/v1/export-csv", { sessionId: winnerSessionId })).status).toBe(402);
+  expect((await send("/api/v1/billing/activate-license", { receiptId: orderId, email }, { "X-Workspace-Id": "ws_third" })).status).toBe(402);
 });

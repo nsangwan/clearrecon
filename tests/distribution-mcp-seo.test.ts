@@ -376,7 +376,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
         plan: "ClearRecon Pro ($49/mo)",
         checkoutUrl: CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro",
         mcpEndpoint: "https://clearrecon.pistacks.com/mcp",
-        deliverables: expect.arrayContaining([expect.stringContaining("75,000")]),
+        deliverables: expect.arrayContaining([expect.stringContaining("150 monthly PDF")]),
       });
       expect(recon.detectedLedgerFormat).toBe(erpCase.format);
       expect(recon.balanceProof.isPennyExact).toBe(true);

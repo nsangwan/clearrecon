@@ -1,7 +1,7 @@
 import { internalQueryMarkers } from "../opsTelemetry";
 import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
-import { CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
+import { CHECKOUT_URL, PACK19_CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
 import {
   DEMO_CURRENCY,
   DEMO_CUTOFF_DATE,
@@ -797,9 +797,9 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         <a href="/xero-supplier-statement-reconciliation">Xero</a>
         <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
         <a href="/google-sheets-addon">Google Sheets Add-on</a>
-        <a href="/pricing">Pricing ($49/mo)</a>
+        <a href="/pricing">Pricing ($19 Pack / $49/mo)</a>
         <a href="/support">Support</a>
-        <span id="entitlement-pill" class="plan-pill">1st Custom Statement Free • Pro $49/mo</span>
+        <span id="entitlement-pill" class="plan-pill">1st Custom Statement Free • $19 Pack / Pro $49/mo</span>
       </nav>
     </div>
   </header>
@@ -1358,9 +1358,12 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         if (!ent) return;
         if (ent.plan === 'PRO') {
           elEntitlement.textContent = 'PRO Plan Active';
+        } else if (ent.packCreditsRemaining > 0) {
+          const n = ent.packCreditsRemaining;
+          elEntitlement.textContent = n + (n === 1 ? ' $19 Pack credit ready' : ' $19 Pack credits ready') + ' • Pro $49/mo';
         } else {
           const rem = Math.max(0, ent.freeReconsLimit - ent.freeReconsUsed);
-          elEntitlement.textContent = 'FREE Tier (' + rem + ' free custom statement left) • Pro $49/mo';
+          elEntitlement.textContent = 'FREE Tier (' + rem + ' free custom statement left) • $19 Pack / Pro $49/mo';
         }
       }
 
@@ -1531,10 +1534,13 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             renderEntitlement(data.entitlement);
             setStatus(data.message || data.error || 'Reconciliation request could not complete.', 'error');
             if (resp.status === 402) {
+              const pack = document.createElement('a');
+              pack.href = '${PACK19_CHECKOUT_URL}';
+              pack.textContent = 'Buy $19 One-Time Pack (No renewal)';
               const upgrade = document.createElement('a');
               upgrade.href = '${CHECKOUT_URL}';
-              upgrade.textContent = 'Upgrade to ClearRecon Pro ($49/month)';
-              elStatus.append(' ', upgrade);
+              upgrade.textContent = 'Or Go Pro ($49/month)';
+              elStatus.append(' ', pack, ' · ', upgrade);
               elStatus.scrollIntoView({ block: 'center' });
             }
             return;
@@ -1699,11 +1705,14 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           });
           if (!resp.ok) {
             if (resp.status === 402) {
-              setStatus('ERP CSV export is included in Pro. ', 'neutral');
+              setStatus('ERP CSV export requires a $19 One-Time Pack or Pro. ', 'neutral');
+              const pack = document.createElement('a');
+              pack.href = '${PACK19_CHECKOUT_URL}';
+              pack.textContent = 'Buy $19 One-Time Pack';
               const link = document.createElement('a');
               link.href = '${CHECKOUT_URL}';
-              link.textContent = 'Pay with Polar · $49/month';
-              elStatus.append(link);
+              link.textContent = 'Or Go Pro · $49/month';
+              elStatus.append(pack, ' · ', link);
               elStatus.scrollIntoView({ block: 'center' });
             } else setStatus('Could not export ERP missing-bills CSV.', 'error');
             return;

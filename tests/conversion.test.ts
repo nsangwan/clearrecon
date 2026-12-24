@@ -70,17 +70,19 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(res.headers.get("Cache-Control")).toBe("no-store");
       const data = await res.json<{
         ok: boolean;
-        checkout: { pro: string | null };
+        checkout: { pack19: string | null; pro: string | null };
         currencies: string[];
-        billing: { monthlyUsd: number; currencies: string[]; wiseInvoiceAvailable: boolean };
+        billing: { pack19Usd: number; monthlyUsd: number; currencies: string[]; wiseInvoiceAvailable: boolean };
       }>();
       expect(data).toEqual({
         ok: true,
         checkout: {
+          pack19: "https://clearrecon.pistacks.com/checkout/pack19",
           pro: "https://clearrecon.pistacks.com/checkout/pro",
         },
         currencies: [...BILLING_CURRENCIES],
         billing: {
+          pack19Usd: 19,
           monthlyUsd: 49,
           currencies: [...BILLING_CURRENCIES],
           wiseInvoiceAvailable: true,

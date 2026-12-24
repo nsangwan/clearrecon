@@ -62,6 +62,14 @@ function createMockWorkerEnv(overrides?: Record<string, string>) {
         enqueuePaidOrder: vi.fn(),
         consumeStatement: store.checkAndRecordStatementUsage.bind(store),
         getPolarState: store.getPolarState.bind(store),
+        async redeemExportCredit(workspaceId: string, sessionId: string) {
+          const claimed = store.redeemAnyPackCreditAtomic(sessionId);
+          return {
+            allowed: Boolean(claimed),
+            orderKey: claimed?.orderKey,
+            entitlement: store.getEntitlement(workspaceId),
+          };
+        },
         async getStatus(workspaceId: string) {
           return {
             entitlement: store.getEntitlement(workspaceId),

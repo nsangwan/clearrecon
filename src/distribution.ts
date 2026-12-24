@@ -1,8 +1,8 @@
 import registry from "../server.json";
 import { CLEARRECON_MCP_PROTOCOL_VERSION, buildMcpTools } from "./mcp/server";
 
-import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, mcpUpgrade, wiseInvoiceLinks } from "./pro";
-export { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL };
+import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, PACK19_CHECKOUT_URL, mcpUpgrade, wiseInvoiceLinks } from "./pro";
+export { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, PACK19_CHECKOUT_URL };
 export const CLEARRECON_INDEXNOW_KEY = "c1ea44ec0a2027a95f3d8b1e604c2a7f";
 
 export const DIAGNOSTICS = [
@@ -99,6 +99,13 @@ export function buildClearReconMcpManifest(env: Env) {
         notes:
           "Unlimited built-in ERP demos and 1 free distinct custom statement per workspace across MCP and REST. Reuse X-Workspace-Id for reruns.",
       },
+      pack19Tier: {
+        name: "ClearRecon Single-Period Pack",
+        priceUsd: _meta.upgrade.pack19Usd,
+        billingType: "one-time",
+        checkoutUrl: PACK19_CHECKOUT_URL,
+        notes: _meta.upgrade.pack19Deliverables,
+      },
       proTier: {
         name: "ClearRecon Pro",
         priceMonthlyUsd: _meta.upgrade.monthlyUsd,
@@ -161,6 +168,9 @@ export function buildClearReconMcpServerCard(env: Env) {
     pricing: {
       freeTier:
         "Unlimited built-in ERP demos + 1 free distinct custom statement per workspace across MCP and REST",
+      pack19Plan: _meta.upgrade.pack19Plan,
+      pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+      pack19Deliverables: _meta.upgrade.pack19Deliverables,
       proPlan: _meta.upgrade.plan,
       checkoutUrl: polarCheckoutUrl,
       pricingUrl: `${origin}/pricing`,
@@ -256,6 +266,7 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 
 ## Pricing & Upgrade (Polar Checkout & Wise B2B Invoice)
 
+- **${upgrade.pack19Plan} Polar Checkout:** ${upgrade.pack19CheckoutUrl} (${upgrade.pack19Deliverables})
 - **${upgrade.plan} Polar Checkout:** ${upgrade.checkoutUrl}
 - **Pricing & Wise B2B Invoice Request Page:** ${origin}/pricing#upgrade-pro (supports USD, EUR, GBP, CAD)
 - **Live Pricing Config API:** \`GET ${origin}/api/v1/config\`

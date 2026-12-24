@@ -30,11 +30,22 @@ export interface WorkspaceEntitlement {
   plan: WorkspacePlan;
   freeReconsUsed: number;
   freeReconsLimit: number;
+  packCreditsRemaining: number;
   monthlyAiTokensUsed: number;
   monthlyAiTokenCap: number;
   tokenPeriodYm: string;
   canRunNewStatement: boolean;
   upgradePriceMonthlyUsd: number;
+}
+
+export interface PackCredit {
+  orderKey: string;
+  customerId: string | null;
+  grantedAt: number;
+  boundFingerprint: string | null;
+  redeemedAt: number | null;
+  revokedAt: number | null;
+  sessionId: string | null;
 }
 
 export interface StoredReconSession {
@@ -203,6 +214,17 @@ export class WorkspaceStore {
         processed_at TEXT NOT NULL
       )
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS pack_credits (
+        order_key TEXT PRIMARY KEY,
+        customer_id TEXT,
+        granted_at INTEGER NOT NULL,
+        bound_fingerprint TEXT,
+        redeemed_at INTEGER,
+        revoked_at INTEGER,
+        session_id TEXT
+      )
+    `);
 
     // Older workspaces only recorded the last billing event and an unbounded PRO flag.
     if (!this.getPolarState()) {
@@ -293,17 +315,230 @@ export class WorkspaceStore {
     const row = this.ensureMetaRow(workspaceId, nowIso);
     const plan: WorkspacePlan = row.plan === "PRO" ? "PRO" : "FREE";
     const freeLimit = 1;
+    const packCreditsRemaining = this.countAvailablePackCredits();
     return {
       workspaceId,
       plan,
       freeReconsUsed: Number(row.free_recons_used),
       freeReconsLimit: freeLimit,
+      packCreditsRemaining,
       monthlyAiTokensUsed: Number(row.monthly_ai_tokens_used),
       monthlyAiTokenCap: Number(row.monthly_ai_token_cap),
       tokenPeriodYm: row.token_period_ym,
-      canRunNewStatement: plan === "PRO" || Number(row.free_recons_used) < freeLimit,
+      canRunNewStatement: plan === "PRO" || Number(row.free_recons_used) < freeLimit || packCreditsRemaining > 0,
       upgradePriceMonthlyUsd: 49,
     };
+  }
+
+  private mapPackCredit(row: {
+    order_key: string;
+    customer_id: string | null;
+    granted_at: number;
+    bound_fingerprint: string | null;
+    redeemed_at: number | null;
+    revoked_at: number | null;
+    session_id: string | null;
+  }): PackCredit {
+    return {
+      orderKey: row.order_key,
+      customerId: row.customer_id,
+      grantedAt: Number(row.granted_at),
+      boundFingerprint: row.bound_fingerprint,
+      redeemedAt: row.redeemed_at == null ? null : Number(row.redeemed_at),
+      revokedAt: row.revoked_at == null ? null : Number(row.revoked_at),
+      sessionId: row.session_id,
+    };
+  }
+
+  grantPackCredit(input: {
+    orderKey: string;
+    customerId?: string | null;
+    grantedAt: number;
+    boundFingerprint?: string | null;
+    redeemedAt?: number | null;
+    revokedAt?: number | null;
+    sessionId?: string | null;
+  }): { duplicate: boolean; credit: PackCredit } {
+    const inserted = this.sql.exec<{ order_key: string }>(
+      `INSERT INTO pack_credits (order_key, customer_id, granted_at, bound_fingerprint, redeemed_at, revoked_at, session_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(order_key) DO NOTHING
+       RETURNING order_key`,
+      input.orderKey,
+      input.customerId ?? null,
+      input.grantedAt,
+      input.boundFingerprint ?? null,
+      input.redeemedAt ?? null,
+      input.revokedAt ?? null,
+      input.sessionId ?? null
+    ).toArray().length === 1;
+    return { duplicate: !inserted, credit: this.getPackCredit(input.orderKey)! };
+  }
+
+  syncPackCredit(credit: PackCredit): void {
+    this.sql.exec(
+      `INSERT INTO pack_credits (order_key, customer_id, granted_at, bound_fingerprint, redeemed_at, revoked_at, session_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(order_key) DO UPDATE SET
+         customer_id = COALESCE(excluded.customer_id, pack_credits.customer_id),
+         bound_fingerprint = COALESCE(pack_credits.bound_fingerprint, excluded.bound_fingerprint),
+         redeemed_at = COALESCE(pack_credits.redeemed_at, excluded.redeemed_at),
+         revoked_at = CASE
+           WHEN pack_credits.revoked_at IS NULL THEN excluded.revoked_at
+           WHEN excluded.revoked_at IS NULL THEN pack_credits.revoked_at
+           ELSE MAX(pack_credits.revoked_at, excluded.revoked_at)
+         END,
+         session_id = COALESCE(pack_credits.session_id, excluded.session_id)`,
+      credit.orderKey,
+      credit.customerId,
+      credit.grantedAt,
+      credit.boundFingerprint,
+      credit.redeemedAt,
+      credit.revokedAt,
+      credit.sessionId
+    );
+  }
+
+  revokePackCredit(orderKey: string, revokedAt: number): boolean {
+    const updated = this.sql.exec<{ order_key: string }>(
+      `UPDATE pack_credits SET revoked_at = COALESCE(revoked_at, ?)
+       WHERE order_key = ?
+       RETURNING order_key`,
+      revokedAt,
+      orderKey
+    ).toArray();
+    return updated.length > 0;
+  }
+
+  revokeCustomerPackCredits(customerId: string, revokedAt: number): number {
+    return this.sql.exec<{ order_key: string }>(
+      `UPDATE pack_credits SET revoked_at = COALESCE(revoked_at, ?)
+       WHERE customer_id = ? AND granted_at <= ? AND revoked_at IS NULL
+       RETURNING order_key`,
+      revokedAt,
+      customerId,
+      revokedAt
+    ).toArray().length;
+  }
+
+  getPackCredit(orderKey: string): PackCredit | null {
+    const row = this.sql.exec<{
+      order_key: string;
+      customer_id: string | null;
+      granted_at: number;
+      bound_fingerprint: string | null;
+      redeemed_at: number | null;
+      revoked_at: number | null;
+      session_id: string | null;
+    }>("SELECT * FROM pack_credits WHERE order_key = ?", orderKey).toArray()[0];
+    return row ? this.mapPackCredit(row) : null;
+  }
+
+  listPackCredits(): PackCredit[] {
+    return this.sql.exec<{
+      order_key: string;
+      customer_id: string | null;
+      granted_at: number;
+      bound_fingerprint: string | null;
+      redeemed_at: number | null;
+      revoked_at: number | null;
+      session_id: string | null;
+    }>("SELECT * FROM pack_credits ORDER BY granted_at ASC").toArray().map((row) => this.mapPackCredit(row));
+  }
+
+  countAvailablePackCredits(): number {
+    const row = this.sql.exec<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM pack_credits WHERE revoked_at IS NULL AND redeemed_at IS NULL"
+    ).toArray()[0];
+    return Number(row?.cnt ?? 0);
+  }
+
+  bindPackCreditForFingerprint(fingerprint: string): PackCredit | null {
+    const existing = this.sql.exec<{
+      order_key: string;
+      customer_id: string | null;
+      granted_at: number;
+      bound_fingerprint: string | null;
+      redeemed_at: number | null;
+      revoked_at: number | null;
+      session_id: string | null;
+    }>(
+      "SELECT * FROM pack_credits WHERE bound_fingerprint = ? AND revoked_at IS NULL LIMIT 1",
+      fingerprint
+    ).toArray()[0];
+    if (existing) return this.mapPackCredit(existing);
+
+    const updated = this.sql.exec<{
+      order_key: string;
+      customer_id: string | null;
+      granted_at: number;
+      bound_fingerprint: string | null;
+      redeemed_at: number | null;
+      revoked_at: number | null;
+      session_id: string | null;
+    }>(
+      `UPDATE pack_credits
+       SET bound_fingerprint = ?
+       WHERE order_key = (
+         SELECT order_key FROM pack_credits
+         WHERE revoked_at IS NULL AND redeemed_at IS NULL AND bound_fingerprint IS NULL
+         ORDER BY granted_at ASC LIMIT 1
+       )
+       RETURNING *`,
+      fingerprint
+    ).toArray()[0];
+    return updated ? this.mapPackCredit(updated) : null;
+  }
+
+  redeemPackCreditAtomic(orderKey: string, sessionId: string, redeemedAt = Date.now()): boolean {
+    const claimed = this.sql.exec<{ order_key: string }>(
+      `UPDATE pack_credits
+       SET redeemed_at = ?, session_id = ?
+       WHERE order_key = ? AND revoked_at IS NULL AND redeemed_at IS NULL
+       RETURNING order_key`,
+      redeemedAt,
+      sessionId,
+      orderKey
+    ).toArray();
+    return claimed.length === 1;
+  }
+
+  redeemAnyPackCreditAtomic(sessionId: string, redeemedAt = Date.now()): PackCredit | null {
+    const sameSession = this.sql.exec<{
+      order_key: string;
+      customer_id: string | null;
+      granted_at: number;
+      bound_fingerprint: string | null;
+      redeemed_at: number | null;
+      revoked_at: number | null;
+      session_id: string | null;
+    }>(
+      `SELECT * FROM pack_credits WHERE session_id = ? AND revoked_at IS NULL AND redeemed_at IS NOT NULL LIMIT 1`,
+      sessionId
+    ).toArray()[0];
+    if (sameSession) return this.mapPackCredit(sameSession);
+
+    const claimed = this.sql.exec<{
+      order_key: string;
+      customer_id: string | null;
+      granted_at: number;
+      bound_fingerprint: string | null;
+      redeemed_at: number | null;
+      revoked_at: number | null;
+      session_id: string | null;
+    }>(
+      `UPDATE pack_credits
+       SET redeemed_at = ?, session_id = ?
+       WHERE order_key = (
+         SELECT order_key FROM pack_credits
+         WHERE revoked_at IS NULL AND redeemed_at IS NULL
+         ORDER BY granted_at ASC LIMIT 1
+       )
+       RETURNING *`,
+      redeemedAt,
+      sessionId
+    ).toArray()[0];
+    return claimed ? this.mapPackCredit(claimed) : null;
   }
 
   /**
@@ -341,6 +576,9 @@ export class WorkspaceStore {
     }
 
     if (Number(row.free_recons_used) >= 1) {
+      if (this.bindPackCreditForFingerprint(options.statementFingerprint)) {
+        return { allowed: true, entitlement: this.getEntitlement(options.workspaceId, nowIso) };
+      }
       return { allowed: false, entitlement: this.getEntitlement(options.workspaceId, nowIso) };
     }
 

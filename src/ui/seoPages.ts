@@ -1,6 +1,6 @@
 import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
-import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL } from "../distribution";
+import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, PACK19_CHECKOUT_URL } from "../distribution";
 import {
   DEMO_QBO_LEDGER_CSV,
   DEMO_STATEMENT_CSV,
@@ -66,6 +66,14 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
             priceCurrency: "USD",
             availability: "https://schema.org/InStock",
             url: `${CLEARRECON_CANONICAL_ORIGIN}/`,
+          },
+          {
+            "@type": "Offer",
+            name: "ClearRecon Single-Period Pack (1 Non-Expiring Reconciliation & Export Credit, Zero Auto-Renewal)",
+            price: "19.00",
+            priceCurrency: "USD",
+            availability: "https://schema.org/InStock",
+            url: PACK19_CHECKOUT_URL,
           },
           {
             "@type": "Offer",
@@ -842,12 +850,27 @@ export function renderInvoiceFallback(): string {
 
 export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): string {
   const polarUrl = CHECKOUT_URL;
+  const pack19Url = PACK19_CHECKOUT_URL;
+
+  const priceFeedbackBlock = `<details class="price-feedback">
+            <summary>Need a lower price? Tell us what's fair.</summary>
+            <form method="post" action="/api/price-feedback">
+              <label>Email
+                <input name="email" type="email" autocomplete="email" required maxlength="254" pattern=".+@.+[.].+">
+              </label>
+              <label>What would you pay, or what was missing? (optional)
+                <textarea name="note" rows="2" maxlength="1000"></textarea>
+              </label>
+              <button type="submit">Send feedback</button>
+            </form>
+            <div role="status"></div>
+          </details>`;
 
   const bodyHtml = `
     <article class="doc-card">
-      <span class="pill">Predictable Flat Workspace Pricing · Unlimited Team Seats &amp; Vendors on Pro</span>
-      <h1>ClearRecon Pricing — Penny-Exact AP Closing Without Per-Vendor Fees</h1>
-      <p class="lead">Verify our 5-pass integer-cent matching engine right now on built-in TallyPrime, Xero, and QuickBooks demos plus <strong>1 complete custom supplier statement free</strong> with zero signup. Upgrade to <strong>ClearRecon Pro ($49/month)</strong> to reconcile every vendor statement across your month-end and year-end AP close.</p>
+      <span class="pill">Start With $19 One-Time or Go Unlimited on Pro</span>
+      <h1>ClearRecon Pricing — One-Time Close Pack or Unlimited Monthly Plan</h1>
+      <p class="lead">Test the 5-pass matching engine on built-in TallyPrime, Xero, and QuickBooks demos plus <strong>1 custom supplier statement free</strong> with zero signup. Buy a <strong>$19 One-Time Pack</strong> for a single close with no auto-renewal, or choose <strong>ClearRecon Pro ($49/month)</strong> for unlimited supplier reconciliations.</p>
 
       <div class="grid-3">
         <div class="feature-box">
@@ -862,13 +885,32 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <li>Streamable HTTP MCP tools (<code>/mcp</code>) for Claude &amp; Cursor</li>
           </ul>
           <a class="cta-btn" href="/">
-            <span class="cta-title">Open Free Reconciliation Workbench</span>
+            <span class="cta-title">Try Free Reconciliation Tool</span>
             <span class="cta-desc">No account or credit card required</span>
           </a>
         </div>
 
+        <div class="feature-box" style="border:2px solid var(--emerald);background:#ffffff;">
+          <span class="pill">Lowest Friction · Zero Auto-Renewal</span>
+          <h3>Single-Period Pack</h3>
+          <p style="font-size:1.75rem;font-weight:800;margin:0.25rem 0;">$19 <span style="font-size:0.9rem;font-weight:500;color:var(--muted);">one-time</span></p>
+          <p>For one month-end close, year-end catch-up, or single supplier audit. Never renews.</p>
+          <ul>
+            <li><strong>1 non-expiring single-period reconciliation credit</strong></li>
+            <li><strong>1 ERP CSV export credit</strong> (Xero, QuickBooks Online, or Tally)</li>
+            <li>Zero subscription — pay once by card via Polar</li>
+            <li>Use immediately or save for your next closing cycle</li>
+            <li>Recover anytime using your Polar receipt email &amp; order ID</li>
+          </ul>
+          <a class="cta-btn cta-primary" href="${escapeHtml(pack19Url)}" data-upgrade-cta="pricing-pack19" data-upgrade-tier="pack19">
+            <span class="cta-title">Buy $19 One-Time Pack</span>
+            <span class="cta-desc">No subscription · Non-expiring single export credit</span>
+          </a>
+          ${priceFeedbackBlock}
+        </div>
+
         <div class="feature-box" style="border:2px solid var(--accent);background:#ffffff;">
-          <span class="pill">Built for Month-End &amp; Year-End AP Close</span>
+          <span class="pill">For Ongoing Monthly Closes</span>
           <h3>ClearRecon Pro</h3>
           <p style="font-size:1.75rem;font-weight:800;margin:0.25rem 0;">$49 <span style="font-size:0.9rem;font-weight:500;color:var(--muted);">/ month</span></p>
           <p>For bookkeepers, CA/CAS firms, controllers, and multi-supplier AP desks.</p>
@@ -876,80 +918,75 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <li><strong>Unlimited monthly supplier statement reconciliations</strong></li>
             <li>Persistent per-vendor wire-fee auto-write-off &amp; cutoff rules</li>
             <li>75,000 monthly Workers AI unstructured PDF extraction tokens</li>
-            <li>ERP CSV exports for Xero, QuickBooks and Tally</li>
+            <li>Unlimited ERP CSV exports for Xero, QuickBooks and Tally</li>
             <li>Unlimited tokenized read-only supplier dispute packets</li>
-            <li>Full Web Workbench + Google Sheets Add-on + REST &amp; MCP access</li>
+            <li>Full Web app + Google Sheets Add-on + REST &amp; MCP access</li>
           </ul>
-          <a class="cta-btn cta-primary" href="${escapeHtml(polarUrl)}">
-            <span class="cta-title">Upgrade to ClearRecon Pro — $49/mo</span>
+          <a class="cta-btn cta-dark" href="${escapeHtml(polarUrl)}" data-upgrade-cta="pricing-pro" data-upgrade-tier="pro">
+            <span class="cta-title">Start ClearRecon Pro — $49/mo</span>
             <span class="cta-desc">Activate with your Polar license key</span>
           </a>
-          <details class="price-feedback">
-            <summary>Need a lower price? Tell us what's fair.</summary>
-            <form method="post" action="/api/price-feedback">
-              <label>Email
-                <input name="email" type="email" autocomplete="email" required maxlength="254" pattern=".+@.+[.].+">
-              </label>
-              <label>What would you pay, or what was missing? (optional)
-                <textarea name="note" rows="2" maxlength="1000"></textarea>
-              </label>
-              <button type="submit">Send feedback</button>
-            </form>
-            <div role="status"></div>
-          </details>
-          <script>
-            (() => {
-              const form = document.querySelector('.price-feedback form');
-              const status = form.nextElementSibling;
-              const button = form.querySelector('button');
-              form.addEventListener('submit', async event => {
-                event.preventDefault();
-                if (button.disabled) return;
-                button.disabled = true;
-                status.textContent = 'Sending…';
-                try {
-                  const response = await fetch(form.action, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(Object.fromEntries(new FormData(form))),
-                  });
-                  const data = await response.json();
-                  if (response.ok && data.ok) {
-                    form.reset();
-                    form.hidden = true;
-                    status.textContent = 'Thank you. We’ve received your feedback.';
-                  } else {
-                    status.textContent = data.error || 'Please try again.';
-                  }
-                } catch {
-                  status.textContent = 'We couldn’t send your feedback. Please try again.';
-                } finally {
-                  button.disabled = false;
-                }
-              });
-            })();
-          </script>
+          ${priceFeedbackBlock}
         </div>
       </div>
+      <script>
+        (() => {
+          document.querySelectorAll('.price-feedback form').forEach(form => {
+            const status = form.nextElementSibling;
+            const button = form.querySelector('button');
+            form.addEventListener('submit', async event => {
+              event.preventDefault();
+              if (button.disabled) return;
+              button.disabled = true;
+              status.textContent = 'Sending…';
+              try {
+                const response = await fetch(form.action, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(Object.fromEntries(new FormData(form))),
+                });
+                const data = await response.json();
+                if (response.ok && data.ok) {
+                  form.reset();
+                  form.hidden = true;
+                  status.textContent = 'Thank you. We’ve received your feedback.';
+                } else {
+                  status.textContent = data.error || 'Please try again.';
+                }
+              } catch {
+                status.textContent = 'We couldn’t send your feedback. Please try again.';
+              } finally {
+                button.disabled = false;
+              }
+            });
+          });
+        })();
+      </script>
     </article>
   `;
 
   return renderReconSeoShell({
     path: "/pricing",
-    title: "Pricing — ClearRecon ($0 Free Trial & $49/mo Unlimited Supplier Statement Reconciliation)",
+    title: "Pricing — ClearRecon ($0 Free Trial, $19 One-Time Pack & $49/mo Pro)",
     description:
-      "ClearRecon pricing: run unlimited Tally, Xero, and QuickBooks demos plus 1 custom supplier statement free with zero signup, or upgrade to ClearRecon Pro ($49/mo) for unlimited monthly vendor reconciliations.",
+      "ClearRecon pricing: run unlimited Tally, Xero, and QuickBooks demos plus 1 custom supplier statement free, buy a $19 One-Time Pack (zero auto-renewal, non-expiring single export credit), or upgrade to ClearRecon Pro ($49/mo) for unlimited monthly vendor reconciliations.",
     softwareName: "ClearRecon",
     featureList: [
       "Free tier with unlimited ERP demos and 1 custom supplier statement reconciliation",
+      "$19 One-Time Single-Period Pack with 1 non-expiring reconciliation and ERP CSV export credit (zero auto-renewal)",
       "ClearRecon Pro ($49/mo) with unlimited monthly supplier statements and persistent vendor rules",
       "Isolated SQLite Durable Object workspace storage and HMAC-verified Polar.sh webhook activation",
       "Included Google Sheets Add-on compatibility and Streamable HTTP MCP server",
     ],
     faqs: [
       {
+        question: "What is included in the $19 One-Time Single-Period Pack?",
+        answer:
+          "You get 1 non-expiring single-period reconciliation and ERP CSV export credit (Xero, QuickBooks Online, or Tally) with zero auto-renewal. Recover it on any browser using your Polar purchase email and order ID or checkout ID.",
+      },
+      {
         question: "How is ClearRecon Pro activated on my workspace after Polar.sh payment?",
         answer:
-          "Open the ClearRecon workbench in the browser you use for reconciliation. Select Activate Polar License Key, paste your CRCN- key from Polar, and choose Activate Pro.",
+          "Open ClearRecon in the browser you use for reconciliation. Select Activate Polar License Key, paste your CRCN- key from Polar, and choose Activate Pro.",
       },
       {
         question: "Are there extra per-supplier or per-accounting-client charges on ClearRecon Pro?",

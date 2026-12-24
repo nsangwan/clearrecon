@@ -216,6 +216,7 @@ export function buildMcpTools(upgrade: ReturnType<typeof mcpUpgrade>) {
   const { invoicePlans } = upgrade;
   const guidance = [
     `Free demos and ${upgrade.freeLimit} ${upgrade.freeLimitUnit}.`,
+    `${upgrade.pack19Plan}: ${upgrade.pack19CheckoutUrl} (${upgrade.pack19Deliverables}).`,
     `${upgrade.plan} checkout ${upgrade.checkoutUrl}`,
     `Wise B2B invoice requests via POST ${upgrade.wiseB2bInvoiceEndpoint} (Team $${invoicePlans.teamMonthlyUsd}/mo, Enterprise ${invoicePlans.enterprise}).`,
     `Pricing ${upgrade.wiseB2bInvoiceUrl}`,

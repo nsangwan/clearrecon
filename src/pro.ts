@@ -25,6 +25,8 @@ export function validatePolarCheckoutUrl(value: unknown): string | null {
   }
 }
 
+export const PACK19_PRICE_USD = 19;
+export const PACK19_CHECKOUT_URL = CLEARRECON_CANONICAL_ORIGIN + "/checkout/pack19";
 export const CHECKOUT_URL = CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro";
 
 export function getPublicConfig(env: Env) {
@@ -32,10 +34,12 @@ export function getPublicConfig(env: Env) {
   return {
     ok: true as const,
     checkout: {
+      pack19: PACK19_CHECKOUT_URL,
       pro: CHECKOUT_URL,
     },
     currencies: [...BILLING_CURRENCIES],
     billing: {
+      pack19Usd: PACK19_PRICE_USD,
       monthlyUsd,
       currencies: [...BILLING_CURRENCIES],
       wiseInvoiceAvailable: true,
@@ -56,6 +60,11 @@ export function proUpgrade(
 ) {
   const { monthlyUsd } = getPublicConfig(env).billing;
   return {
+    pack19Plan: `ClearRecon Single-Period Pack ($${PACK19_PRICE_USD} one-time)`,
+    pack19Usd: PACK19_PRICE_USD,
+    pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+    pack19PolarCheckoutUrl: validatePolarCheckoutUrl(Reflect.get(env, "POLAR_PACK19_URL")),
+    pack19Deliverables: "1 non-expiring single-period reconciliation and ERP CSV export credit (zero auto-renewal)",
     plan: `ClearRecon Pro ($${monthlyUsd}/mo)`,
     deliverables: [
       "Unlimited monthly vendor reconciliations, batch CSV/PDF imports and ERP CSV exports",
@@ -79,6 +88,6 @@ export function mcpUpgrade(env: Env) {
     upgradeUrl: CHECKOUT_URL,
     invoicePlans: { teamMonthlyUsd: 149, enterprise: "custom" },
     access: "Reuse X-Workspace-Id across requests. For Pro, send Authorization: Bearer <Polar license key>.",
-    recovery: 'Pro activation or recovery via POST /api/v1/billing/activate-license with the same X-Workspace-Id and JSON {"licenseKey":"<Polar license key>"} or {"email":"<purchase email>","receiptId":"<Polar order ID or checkout ID>"}.',
+    recovery: 'Pro or $19 One-Time Pack activation or recovery via POST /api/v1/billing/activate-license with the same X-Workspace-Id and JSON {"licenseKey":"<Polar license key>"} or {"email":"<purchase email>","receiptId":"<Polar order ID or checkout ID>"}.',
   };
 }
