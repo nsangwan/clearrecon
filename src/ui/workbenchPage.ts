@@ -47,28 +47,30 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
   <meta property="og:url" content="${canonical}">
   <style>
     :root {
-      --bg: #f6f8fb;
-      --surface: #ffffff;
-      --surface-subtle: #f1f5f9;
-      --border: #cbd5e1;
-      --border-strong: #94a3b8;
-      --ink: #0f172a;
-      --ink-muted: #475569;
-      --accent: #1d4ed8;
-      --accent-hover: #1e40af;
-      --accent-soft: #eff6ff;
-      --emerald: #047857;
-      --emerald-bg: #ecfdf5;
-      --emerald-border: #6ee7b7;
-      --amber: #b45309;
-      --amber-bg: #fffbeb;
-      --amber-border: #fcd34d;
-      --crimson: #b91c1c;
-      --crimson-bg: #fef2f2;
-      --crimson-border: #fca5a5;
+      --bg: #f7f3ea;
+      --surface: #fffdf9;
+      --surface-subtle: #efe9dc;
+      --border: #d8cfbe;
+      --border-strong: #b6ab96;
+      --ink: #141920;
+      --ink-muted: #566070;
+      --brass: #7c5c24;
+      --accent: #141920;
+      --accent-hover: #27303f;
+      --accent-soft: #eef2f6;
+      --emerald: #0f5327;
+      --emerald-bg: #e7f6ec;
+      --emerald-border: #a7dcb9;
+      --amber: #854905;
+      --amber-bg: #fff4db;
+      --amber-border: #e7c98f;
+      --crimson: #b42318;
+      --crimson-bg: #fef3f2;
+      --crimson-border: #fecdca;
       --radius: 10px;
-      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Baskerville, Charter, Georgia, serif;
+      --mono: "SFMono-Regular", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
 
     * { box-sizing: border-box; }
@@ -77,16 +79,19 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       margin: 0;
       font-family: var(--sans);
       background: var(--bg);
+      background-image: radial-gradient(rgba(20, 25, 32, 0.035) 1px, transparent 0);
+      background-size: 24px 24px;
       color: var(--ink);
-      line-height: 1.5;
+      line-height: 1.55;
+      font-variant-numeric: tabular-nums;
       -webkit-font-smoothing: antialiased;
     }
 
     .topbar {
-      background: #0f172a;
-      color: #f8fafc;
-      border-block-end: 1px solid #1e293b;
-      padding: 0.85rem 1.25rem;
+      background: var(--ink);
+      color: var(--surface);
+      border-block-end: 3px solid var(--crimson);
+      padding: 0.8rem 1.25rem;
     }
     .topbar-inner {
       max-inline-size: 1360px;
@@ -105,88 +110,178 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       color: inherit;
     }
     .brand-mark {
-      inline-size: 2.1rem;
-      block-size: 2.1rem;
-      border-radius: 7px;
-      background: linear-gradient(135deg, #3b82f6, #10b981);
+      inline-size: 2.15rem;
+      block-size: 2.15rem;
+      border-radius: 6px;
+      background: var(--crimson);
+      border: 1.5px solid #f3c623;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       font-family: var(--mono);
       font-weight: 800;
-      color: #0f172a;
-      font-size: 0.95rem;
+      color: #fffdf9;
+      font-size: 0.92rem;
     }
     .brand-title {
+      font-family: var(--serif);
       font-weight: 700;
-      font-size: 1.08rem;
-      letter-spacing: -0.01em;
+      font-size: 1.24rem;
+      letter-spacing: -0.02em;
     }
     .brand-sub {
       display: block;
-      font-size: 0.78rem;
-      color: #94a3b8;
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      color: #cbd5e1;
     }
     .topnav {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 1rem;
-      font-size: 0.86rem;
+      gap: 0.65rem;
+      font-size: 0.85rem;
     }
     .topnav a {
       color: #cbd5e1;
       text-decoration: none;
-      padding: 0.3rem 0.5rem;
+      padding: 0.3rem 0.55rem;
       border-radius: 6px;
     }
     .topnav a:hover, .topnav a:focus-visible {
       color: #ffffff;
-      background: #1e293b;
+      background: rgba(255, 255, 255, 0.12);
     }
     .plan-pill {
       font-family: var(--mono);
-      font-size: 0.76rem;
-      background: #1e293b;
-      border: 1px solid #334155;
-      color: #38bdf8;
+      font-size: 0.74rem;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid #4b5563;
+      color: #f3c623;
       padding: 0.28rem 0.65rem;
-      border-radius: 999px;
+      border-radius: 6px;
     }
 
     main {
       max-inline-size: 1360px;
       margin-inline: auto;
-      padding: 1.25rem;
+      padding: 1.35rem 1.25rem 2rem;
       display: grid;
       gap: 1.25rem;
     }
 
     .hero-bar {
       background: var(--surface);
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--ink);
       border-radius: var(--radius);
-      padding: 1.15rem 1.25rem;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+      padding: 1.5rem;
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.98fr);
+      align-items: start;
+      gap: 1.5rem;
+      box-shadow: 6px 6px 0 rgba(20, 25, 32, 0.08);
     }
-    .samples { width:100%; display:flex; flex-wrap:wrap; gap:.6rem; }
-    .samples .btn { flex:auto; justify-content:center; }
+    @media (max-width: 960px) {
+      .hero-bar { grid-template-columns: 1fr; }
+    }
+    .eyebrow-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--brass);
+      margin: 0 0 0.55rem;
+    }
+    .eyebrow-kicker::before {
+      content: "";
+      inline-size: 18px;
+      block-size: 2px;
+      background: var(--crimson);
+    }
+    .samples { width: 100%; display: flex; flex-wrap: wrap; gap: .55rem; margin-block-start: 1.1rem; }
+    .samples .btn { flex: 1 1 11.5rem; justify-content: center; }
     .hero-copy h1 {
-      margin: 0 0 0.25rem;
-      font-size: 1.32rem;
-      letter-spacing: -0.02em;
+      font-family: var(--serif);
+      margin: 0 0 0.65rem;
+      font-size: clamp(1.75rem, 2.9vw, 2.35rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
       text-wrap: balance;
     }
     .hero-copy p {
-      margin: 0;
+      margin: 0 0 0.55rem;
       color: var(--ink-muted);
-      font-size: 0.92rem;
-      max-inline-size: 100ch;
+      font-size: 0.95rem;
+      max-inline-size: 68ch;
+    }
+    .recon-specimen {
+      background: #faf6ed;
+      border: 1px solid var(--border);
+      border-block-start: 4px solid var(--crimson);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .recon-spec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.6rem 0.9rem;
+      background: var(--surface-subtle);
+      border-block-end: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .recon-spec-rows {
+      padding: 0.25rem 0.9rem;
+      font-size: 0.82rem;
+    }
+    .recon-spec-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.48rem 0;
+      border-block-end: 1px dashed var(--border);
+    }
+    .recon-spec-row:last-child { border-block-end: 0; }
+    .recon-spec-row code {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 0.79rem;
+    }
+    .recon-spec-cite {
+      display: block;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--ink-muted);
+    }
+    .recon-amt {
+      font-family: var(--mono);
+      font-weight: 700;
+      white-space: nowrap;
+      text-align: end;
+    }
+    .recon-amt.red { color: var(--crimson); }
+    .recon-amt.ok { color: var(--emerald); }
+    .recon-amt.amber { color: var(--amber); }
+    .recon-spec-foot {
+      padding: 0.55rem 0.9rem;
+      background: var(--ink);
+      color: #f8fafc;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
     }
 
     .btn {
@@ -195,13 +290,13 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       background: var(--surface);
       color: var(--ink);
       font-family: inherit;
-      font-size: 0.86rem;
+      font-size: 0.85rem;
       font-weight: 600;
-      padding: 0.6rem 0.95rem;
-      border-radius: 8px;
+      padding: 0.58rem 0.9rem;
+      border-radius: 7px;
       cursor: pointer;
       min-inline-size: 24px;
-      min-block-size: 38px;
+      min-block-size: 40px;
       display: inline-flex;
       align-items: center;
       gap: 0.45rem;
@@ -209,20 +304,20 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       line-height: 1.3;
       transition: background 0.14s, border-color 0.14s;
     }
-    .btn:hover { background: var(--surface-subtle); }
-    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn:hover { background: var(--surface-subtle); border-color: var(--ink); }
+    .btn:focus-visible { outline: 2.5px solid var(--ink); outline-offset: 2px; }
     .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
+      background: var(--crimson);
+      border-color: var(--crimson);
       color: #ffffff;
     }
-    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-primary:hover { background: #911b12; border-color: #911b12; color: #ffffff; }
     .btn-emerald {
-      background: var(--emerald);
-      border-color: var(--emerald);
+      background: var(--ink);
+      border-color: var(--ink);
       color: #ffffff;
     }
-    .btn-emerald:hover { background: #065f46; }
+    .btn-emerald:hover { background: #27303f; border-color: #27303f; color: #ffffff; }
 
     .meta-strip {
       background: var(--surface);
@@ -262,7 +357,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       font-size: 0.8rem;
       line-height: 1.45;
       resize: vertical;
-      min-block-size: 215px;
+      min-block-size: 155px;
     }
 
     .split-workbench {
@@ -712,15 +807,44 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
   <main>
     <section class="hero-bar" aria-labelledby="workbench-heading">
       <div class="hero-copy">
+        <p class="eyebrow-kicker">Month-End Vendor Statement &amp; ERP Tie-Out</p>
         <h1 id="workbench-heading">${title}</h1>
         <p>${description}</p>
-        <p>Match supplier statements against TallyPrime, Xero, QuickBooks, or Zoho Books ledgers, explain every penny of the closing balance gap, and share a missing-invoice request link with your vendor.</p>
+        <p>Month-end AP close stalls when a vendor statement demands $3,752.50 while your ERP shows $1,170.00. ClearRecon matches exact refs, transposed typos, wire fees, and bundled remittances across TallyPrime, Xero, QuickBooks, and Zoho Books—proving every cent of the gap.</p>
+        <div class="samples" aria-label="One-click examples" role="group">
+          ${Object.entries(DEMO_LEDGERS).map(([key, ledger]) =>
+            `<button type="button" class="btn btn-emerald" data-preset="${key}">Run ${ledger.label} Sample${key === "tally" ? " (5 discrepancies)" : ""}</button>`
+          ).join("")}
+        </div>
       </div>
-      <div class="samples" aria-label="One-click examples" role="group">
-        ${Object.entries(DEMO_LEDGERS).map(([key, ledger]) =>
-          `<button type="button" class="btn btn-emerald" data-preset="${key}">Run ${ledger.label} Sample${key === "tally" ? " (5 discrepancies)" : ""}</button>`
-        ).join("")}
-      </div>
+      <aside class="recon-specimen" aria-label="Sample DHL Express Global closing balance tie-out">
+        <div class="recon-spec-head">
+          <span>DHL Express Global · Nov 30 Cutoff</span>
+          <span class="tag tag-crimson">$2,582.50 Gap Explained</span>
+        </div>
+        <div class="recon-spec-rows">
+          <div class="recon-spec-row">
+            <div><code>INV-00842</code> Re-billed Nov 19<span class="recon-spec-cite">Duplicate supplier charge on statement</span></div>
+            <span class="recon-amt red">+$1,250.00</span>
+          </div>
+          <div class="recon-spec-row">
+            <div><code>INV-00914 / 00918</code> Unentered Bills<span class="recon-spec-cite">Fuel &amp; bonded handling missing in AP</span></div>
+            <span class="recon-amt red">+$795.00</span>
+          </div>
+          <div class="recon-spec-row">
+            <div><code>ACH-1130</code> Sent Nov 29 + <code>PMT-9904</code> Fee<span class="recon-spec-cite">$720.00 in transit + $12.50 intermediary wire fee</span></div>
+            <span class="recon-amt amber">+$732.50</span>
+          </div>
+          <div class="recon-spec-row">
+            <div><code>CN-0044</code> Credit + <code>INV-00891↔00819</code><span class="recon-spec-cite">-$195.00 damaged carton credit · $640 typo cleared</span></div>
+            <span class="recon-amt ok">-$195.00</span>
+          </div>
+        </div>
+        <div class="recon-spec-foot">
+          <span>Stmt $3,752.50 − Ledger $1,170.00</span>
+          <span>Unexplained: $0.00</span>
+        </div>
+      </aside>
     </section>
 
     <section id="checkout-success-banner" role="status" aria-live="polite" hidden>
@@ -1085,7 +1209,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             if (!f) return;
             targetEl.value = await f.text();
             useOwn.hidden = true;
-            setStatus('Loaded ' + f.name + ' (' + targetEl.value.split(/\r?\n/).filter(Boolean).length + ' lines). Click Reconcile statement below.');
+            setStatus('Loaded ' + f.name + ' (' + targetEl.value.split(/\\r?\\n/).filter(Boolean).length + ' lines). Click Reconcile statement below.');
           });
         }
       }
