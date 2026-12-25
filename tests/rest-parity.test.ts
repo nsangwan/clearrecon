@@ -65,7 +65,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     const { status, json } = await postRest("/api/v1/reconcile", body);
     expect(status).toBe(400);
     expect(json.repairHint).toMatchObject({
-      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pack19",
       wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
       wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead",
     });
@@ -230,8 +230,8 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     expect(json).toMatchObject({
       ok: false,
       code: "PAYWALL_UPGRADE_REQUIRED",
-      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
-      upgrade: { checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro" },
+      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pack19",
+      upgrade: { checkoutUrl: "https://clearrecon.pistacks.com/checkout/pack19" },
     });
 
     // When POLAR_CHECKOUT_URL is unset on a non-canonical host, checkoutUrl and upgrade.checkoutUrl match
@@ -249,7 +249,7 @@ describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
     );
     expect(fallbackRes.status).toBe(402);
     const fallbackJson = (await fallbackRes.json()) as any;
-    expect(fallbackJson.checkoutUrl).toBe("https://clearrecon.pistacks.com/checkout/pro");
+    expect(fallbackJson.checkoutUrl).toBe("https://clearrecon.pistacks.com/checkout/pack19");
     expect(fallbackJson.upgrade.checkoutUrl).toBe(fallbackJson.checkoutUrl);
   });
 
@@ -365,7 +365,7 @@ describe("REST /api/v1/extract-statement parity and edge cases", () => {
     const { status, json } = await postRest("/api/v1/extract-statement", JSON.stringify({ csv: "Reference,Amount\nINV,unknown" }));
     expect(status).toBe(400);
     expect(json.repairHint).toMatchObject({
-      rule: "INVALID_STATEMENT", checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      rule: "INVALID_STATEMENT", checkoutUrl: "https://clearrecon.pistacks.com/checkout/pack19",
       wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
       wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead",
     });

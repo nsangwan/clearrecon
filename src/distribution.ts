@@ -1,8 +1,8 @@
 import registry from "../server.json";
 import { CLEARRECON_MCP_PROTOCOL_VERSION, buildMcpTools } from "./mcp/server";
 
-import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, PACK19_CHECKOUT_URL, mcpUpgrade, wiseInvoiceLinks } from "./pro";
-export { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, PACK19_CHECKOUT_URL };
+import { CLEARRECON_CANONICAL_ORIGIN, PRO_CHECKOUT_URL, PACK19_CHECKOUT_URL, mcpUpgrade, wiseInvoiceLinks } from "./pro";
+export { CLEARRECON_CANONICAL_ORIGIN, PRO_CHECKOUT_URL, PACK19_CHECKOUT_URL };
 export const CLEARRECON_INDEXNOW_KEY = "c1ea44ec0a2027a95f3d8b1e604c2a7f";
 
 export const DIAGNOSTICS = [
@@ -52,7 +52,7 @@ export const CLEARRECON_SITEMAP_ENTRIES: ReadonlyArray<SitemapEntry> = [
 
 export function buildClearReconMcpManifest(env: Env) {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
-  const polarCheckoutUrl = CHECKOUT_URL;
+  const polarCheckoutUrl = PRO_CHECKOUT_URL;
 
   const _meta = { upgrade: mcpUpgrade(env) };
   return {
@@ -133,7 +133,7 @@ export function buildClearReconMcpManifest(env: Env) {
 
 export function buildClearReconMcpServerCard(env: Env) {
   const origin = CLEARRECON_CANONICAL_ORIGIN;
-  const polarCheckoutUrl = CHECKOUT_URL;
+  const polarCheckoutUrl = PRO_CHECKOUT_URL;
 
   const _meta = { upgrade: mcpUpgrade(env) };
   return {
@@ -171,8 +171,9 @@ export function buildClearReconMcpServerCard(env: Env) {
       pack19Plan: _meta.upgrade.pack19Plan,
       pack19CheckoutUrl: PACK19_CHECKOUT_URL,
       pack19Deliverables: _meta.upgrade.pack19Deliverables,
-      proPlan: _meta.upgrade.plan,
-      checkoutUrl: polarCheckoutUrl,
+      checkoutUrl: PACK19_CHECKOUT_URL,
+      proPlan: _meta.upgrade.proPlan,
+      proCheckoutUrl: polarCheckoutUrl,
       pricingUrl: `${origin}/pricing`,
       ...wiseInvoiceLinks(origin),
     },
@@ -253,7 +254,7 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 - [Xero Supplier Statement Reconciliation](${origin}/xero-supplier-statement-reconciliation): Matches Xero \`*ContactName\`, \`ACCPAY\`, \`ACCPAYCREDIT\`, and \`ACCPAYPAYMENT\` exports and generates 1-click vendor dispute packets.
 - [QuickBooks Online AP Statement Reconciliation](${origin}/quickbooks-ap-reconciliation): Reconciles QBO \`Bill\`, \`Vendor Credit\`, and \`Bill Payment (Check)\` CSVs and exports missing bills.
 - [ClearRecon for Google Sheets Add-on Guide](${origin}/google-sheets-addon): Least-privilege (\`spreadsheets.currentonly\`) sidebar workflow for bookkeepers and CA firms.
-- [Pricing & ${upgrade.plan}](${origin}/pricing): Free demo + 1 free custom workspace statement; upgrade via ${upgrade.checkoutUrl} for unlimited statements and persistent vendor rules.
+- [Pricing & ${upgrade.plan}](${origin}/pricing): Free demo + 1 free custom workspace statement; buy one reconciliation and ERP CSV export at ${upgrade.checkoutUrl} or choose ${upgrade.proPlan} for unlimited statements.
 
 ## Streamable HTTP MCP Server for AI Accounting Agents (\`${origin}/mcp\`)
 
@@ -267,7 +268,7 @@ ${DIAGNOSTICS.map(({ path, title, description }) => `- [${title}](${origin}${pat
 ## Pricing & Upgrade (Polar Checkout & Wise B2B Invoice)
 
 - **${upgrade.pack19Plan} Polar Checkout:** ${upgrade.pack19CheckoutUrl} (${upgrade.pack19Deliverables})
-- **${upgrade.plan} Polar Checkout:** ${upgrade.checkoutUrl}
+- **${upgrade.proPlan} Polar Checkout:** ${upgrade.proCheckoutUrl}
 - **Pricing & Wise B2B Invoice Request Page:** ${origin}/pricing#upgrade-pro (supports USD, EUR, GBP, CAD)
 - **Live Pricing Config API:** \`GET ${origin}/api/v1/config\`
 - **Wise B2B Invoice API:** \`POST ${origin}/api/v1/lead\`

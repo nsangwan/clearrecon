@@ -56,14 +56,14 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string, path = "
 <body>
   <header>
     <div class="nav-wrap">
-      <a href="/" style="font-weight:700; font-size:1.05rem; color:#ffffff;">ClearRecon Workbench</a>
+      <a href="/" style="font-weight:700; font-size:1.05rem; color:#ffffff;">ClearRecon Reconciliation Tool</a>
       <nav style="display:flex; gap:1rem; flex-wrap:wrap;" aria-label="Secondary page navigation">
-        <a href="/">5-Pass Workbench</a>
+        <a href="/">5-Pass Reconciliation Tool</a>
         <a href="/tally-vendor-reconciliation">TallyPrime</a>
         <a href="/xero-supplier-statement-reconciliation">Xero</a>
         <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
         <a href="/google-sheets-addon">Google Sheets</a>
-        <a href="/pricing">Pricing ($49/mo)</a>
+        <a href="/pricing">Pricing ($19 pack / $49/mo Pro)</a>
       </nav>
     </div>
   </header>
@@ -75,7 +75,7 @@ function layoutShell(title: string, subtitle: string, bodyHtml: string, path = "
     </article>
   </main>
   <footer>
-    <span>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Deterministic Penny-Exact Supplier Statement Reconciliation</span>
+    <span>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Penny-Exact Supplier Statement Reconciliation</span>
     <span><a href="/pricing">Pricing</a> • <a href="/llms.txt">llms.txt</a> • <a href="/privacy">Privacy</a> • <a href="/terms">Terms</a> • <a href="/support">Support</a></span>
     <p>${retentionNotice}</p>
   </footer>
@@ -89,7 +89,7 @@ export function renderSheetsAddonPage(publicBaseUrl: string): string {
     "ClearRecon Companion Google Sheets Add-on",
     "Reconcile highlighted AP Ledger tabs directly inside Google Sheets, write color-coded match statuses back to rows, and generate supplier dispute packets in one click.",
     `
-    <p><a class="cta-btn" href="/">Launch Web Workbench Demo First — Test 5-Pass Penny Verification in Browser</a></p>
+    <p><a class="cta-btn" href="/">Launch Web Reconciliation Tool Demo First — Test 5-Pass Penny Verification in Browser</a></p>
 
     <h2>How the Google Sheets Add-on Works for Bookkeepers</h2>
     <ul>
@@ -121,14 +121,14 @@ export function renderPrivacyPage(): string {
     "Effective Date: December 12, 2026 — Built for accounting firms, CA practices, and SMB AP teams requiring strict financial data isolation.",
     `
     <h2>1. Data We Process &amp; Tenant Isolation</h2>
-    <p>ClearRecon processes supplier statement lines, AP ledger rows (Xero, QuickBooks Online, Tally, Zoho Books, and Google Sheets), and learned vendor tolerance rules to perform deterministic statement reconciliation and generate vendor dispute packets you explicitly request. Each workspace is isolated inside its own dedicated Cloudflare SQLite Durable Object instance.</p>
+    <p>ClearRecon processes supplier statement lines, AP ledger rows (Xero, QuickBooks Online, Tally, Zoho Books, and Google Sheets), and learned vendor tolerance rules to perform statement reconciliation and generate vendor dispute packets you explicitly request. Each workspace is isolated inside its own dedicated Cloudflare SQLite Durable Object instance.</p>
     <p>${retentionNotice}</p>
 
     <h2>2. Google Workspace &amp; Google Sheets Add-on Data Policy</h2>
     <p>The ClearRecon Google Sheets Add-on requests only narrow, document-scoped permissions (<code>https://www.googleapis.com/auth/spreadsheets.currentonly</code>, <code>script.container.ui</code>, and <code>script.external_request</code> to our Worker API). We never read files across your Google Drive, never sell financial or supplier data, and never use customer accounting data to train foundation AI models.</p>
 
-    <h2>3. AI Statement Extraction &amp; Deterministic Fallback</h2>
-    <p>When you submit unstructured PDF or email statement text to <code>/api/v1/extract-statement</code> or ask questions in <code>/api/v1/chat</code>, text is processed ephemerally via Cloudflare Workers AI under a strict per-workspace token budget and verified deterministically in integer cents.</p>
+    <h2>3. AI Statement Extraction &amp; Rule-Based Fallback</h2>
+    <p>When you submit unstructured PDF or email statement text to <code>/api/v1/extract-statement</code> or ask questions in <code>/api/v1/chat</code>, text is processed ephemerally via Cloudflare Workers AI under a strict per-workspace token budget and verified in integer cents.</p>
 
     <h2>4. Shareable Dispute Packets &amp; Deletion</h2>
     <p>Shareable vendor dispute links (<code>/dispute/:shareToken</code>) are created only when you click to generate a supplier packet and are protected by 128-bit cryptographically random tokens. Contact <a href="/support">ClearRecon Support</a> at any time to purge a workspace or revoke a dispute packet.</p>
@@ -143,10 +143,10 @@ export function renderTermsPage(): string {
     "Effective Date: December 12, 2026 — Clear, predictable SaaS terms for bookkeepers and finance teams.",
     `
     <h2>1. Service Scope &amp; Accounting Responsibility</h2>
-    <p>ClearRecon provides deterministic integer-cent supplier statement matching, ERP CSV adjustment exports, and shareable vendor copy-request packets. While our Balance Proof verifies mathematical consistency to the cent, your accounting firm or AP controller remains responsible for reviewing tax codes, purchase orders, and final ERP postings before releasing supplier payments.</p>
+    <p>ClearRecon provides integer-cent supplier statement matching, ERP CSV adjustment exports, and shareable vendor copy-request packets. While our Balance Proof verifies mathematical consistency to the cent, your accounting firm or AP controller remains responsible for reviewing tax codes, purchase orders, and final ERP postings before releasing supplier payments.</p>
 
-    <h2>2. Free Tier &amp; ClearRecon Pro ($49/mo) Billing</h2>
-    <p>Every workspace includes instant access to the interactive demo plus 1 complete custom supplier statement reconciliation free of charge with zero signup required. Continued monthly reconciliations across unlimited suppliers, persistent learned vendor rules, and high-volume AI PDF extraction require an active ClearRecon Pro subscription ($49/month), billed via Polar.sh or Dodo Payments. Subscriptions may be canceled prior to any monthly renewal cycle.</p>
+    <h2>2. Free tier, $19 one-time pack and Pro billing</h2>
+    <p>Every workspace includes instant access to the interactive demo plus 1 complete custom supplier statement reconciliation free of charge with zero signup required. The $19 Single-Period Pack includes one reconciliation and ERP CSV export without renewal. Continued monthly reconciliations across unlimited suppliers, persistent learned vendor rules, and high-volume AI PDF extraction require an active ClearRecon Pro subscription ($49/month), billed via Polar.sh or Dodo Payments. Subscriptions may be canceled prior to any monthly renewal cycle.</p>
 
     <h2>3. Acceptable Use &amp; Rate Limits</h2>
     <p>Each workspace is subject to fair-use monthly AI token caps enforced directly in the workspace Durable Object to ensure predictable performance across all customers. Automated abuse, scraping, or forging fraudulent supplier statements is strictly prohibited.</p>
@@ -164,7 +164,7 @@ export function renderSupportPage(publicBaseUrl: string): string {
     <ul>
       <li><strong>TallyPrime Dr/Cr Polarity:</strong> Export your Sundry Creditor Ledger Vouchers CSV with <code>Date</code>, <code>Particulars</code>, <code>Vch Type</code>, <code>Vch No.</code>, <code>Debit</code>, and <code>Credit</code>. ClearRecon automatically treats <code>Purchase (Cr)</code> as payable invoices and <code>Payment / Debit Note (Dr)</code> as payable reductions.</li>
       <li><strong>Xero &amp; QuickBooks Batch Payments:</strong> Pass 4 automatically matches 1 bundled supplier payment receipt against 2–4 split ERP bill payment lines (or vice versa) to the exact penny.</li>
-      <li><strong>Auto-Writing Off Intermediary Wire Fees:</strong> Open the <em>AI Exception Co-Pilot</em> tab and type: <code>For vendor [Name], auto-write-off wire fee variances under $15 to Bank Charges and ignore payments dated within 3 days of statement cutoff</code>.</li>
+      <li><strong>Auto-Writing Off Intermediary Wire Fees:</strong> Open the <em>AI Exception Assistant</em> tab and type: <code>For vendor [Name], auto-write-off wire fee variances under $15 to Bank Charges and ignore payments dated within 3 days of statement cutoff</code>.</li>
     </ul>
 
     <h2>API Health &amp; Status Verification</h2>

@@ -27,6 +27,7 @@ function fixture() {
     POLAR_PACK19_URL: pack19Checkout,
     POLAR_PACK19_PRODUCT_ID,
     POLAR_WEBHOOK_SECRET: secret,
+    OPS_EVAL_INGEST_TOKEN: "test-ops-key",
     RECON_WORKSPACE: { getByName(name: string) {
       if (!objects.has(name)) objects.set(name, new ReconWorkspaceDO({
         storage: name === "telemetry:polar" ? storage : { sql: createNodeSqliteStorage() },
@@ -63,7 +64,7 @@ function fixture() {
     env.RECON_WORKSPACE.getByName("telemetry:polar");
     await objects.get("telemetry:polar")!.alarm();
   }
-  return { objects, send, rpc, event, fireAlarm, storage };
+  return { env, objects, send, rpc, event, fireAlarm, storage };
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -116,7 +117,7 @@ it("unlocks the blocked statement after a metadata-free paid order and license a
   expect(stages).toContain("own_data_success");
   const blocked = await send(path, rows("B"));
   expect(blocked.status).toBe(402);
-  expect(await blocked.json()).toMatchObject({ checkoutUrl: origin + "/checkout/pro" });
+  expect(await blocked.json()).toMatchObject({ checkoutUrl: origin + "/checkout/pack19" });
   const redirect = await send("/checkout/pro", undefined, navigation, "GET");
   expect(redirect.headers.get("location")).toBe(checkout);
   expect(stages.filter(stage => stage === "upgrade_click")).toHaveLength(1);
@@ -151,9 +152,9 @@ it("publishes the same Pro terms and recovery instructions for both MCP tools", 
   const headers = { "X-PiStack-Probe": "1" };
   const { upgrade } = (await rpc({}, headers, reconcile, "initialize")).result._meta;
   expect(upgrade).toMatchObject({
-    plan: "ClearRecon Pro ($49/mo)", monthlyUsd: 49, freeLimit: 1,
+    plan: "ClearRecon Single-Period Pack ($19 one-time)", proPlan: "ClearRecon Pro ($49/mo)", monthlyUsd: 49, freeLimit: 1,
     freeLimitUnit: "distinct supplier statement per workspace",
-    checkoutUrl: origin + "/checkout/pro", upgradeUrl: origin + "/checkout/pro",
+    checkoutUrl: origin + "/checkout/pack19", upgradeUrl: origin + "/checkout/pack19",
     wiseB2bInvoiceUrl: origin + "/pricing#upgrade-pro", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead",
     invoicePlans: { teamMonthlyUsd: 149, enterprise: "custom" },
     access: expect.stringContaining("Authorization: Bearer <Polar license key>"),
@@ -178,12 +179,12 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
   const { rpc, objects } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
   const headers = { "x-ops-telemetry-test": "1", ...auth };
-  const upgrade = { polarCheckoutUrl: checkout, monthlyUsd: 49, freeLimit: 1, checkoutUrl: origin + "/checkout/pro", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
+  const upgrade = { polarCheckoutUrl: pack19Checkout, proPolarCheckoutUrl: checkout, monthlyUsd: 49, freeLimit: 1, checkoutUrl: origin + "/checkout/pack19", wiseB2bInvoiceEndpoint: origin + "/api/v1/lead" };
   for (const method of ["initialize", "tools/list"]) {
     expect((await rpc({}, headers, reconcile, method)).result._meta.upgrade).toMatchObject(upgrade);
   }
   for (const args of [{}, { statementCsv: "Date,Reference,Amount" }, { ledgerLines: [{ amount: 0 }] }, "{"]) {
-    expect((await rpc(args, headers)).error).toMatchObject({ code: -32602, data: { _meta: { upgrade }, repairHint: { checkoutUrl: origin + "/checkout/pro" } } });
+    expect((await rpc(args, headers)).error).toMatchObject({ code: -32602, data: { _meta: { upgrade }, repairHint: { checkoutUrl: origin + "/checkout/pack19" } } });
   }
   expect(objects.size).toBe(0);
   for (const marker of ["X-PiStack-Internal", "X-Synthetic", "X-PiStack-Probe"]) {
@@ -193,6 +194,7 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
 });
 
 const navigation = {
+  "cf-connecting-ip": "192.0.2.1",
   referer: origin + "/dispute/private?workspaceId=private",
   "x-ops-telemetry-test": "1", "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15",
   "sec-fetch-site": "same-origin", "sec-fetch-user": "?1", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
@@ -207,7 +209,7 @@ it("counts one activated navigation across aliases without redirecting to caller
   expect(first.headers.get("cache-control")).toBe("no-store");
   const cookie = "__Host-clearrecon_checkout=1";
   expect(first.headers.get("set-cookie")).toBe(cookie + "; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
-  for (const path of ["/checkout/pro", "/api/checkout/pro", "/checkout", "/api/checkout/polar/", "/checkout/pro-monthly"]) {
+  for (const path of ["/checkout/pro", "/api/checkout/pro", "/api/checkout/polar/", "/checkout/pro-monthly"]) {
     const response = await send(path, undefined, { ...navigation, cookie: "other=1; " + cookie + "; last=1" }, "GET");
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe(checkout);
@@ -230,6 +232,10 @@ it("redirects probes, speculative requests and HEAD without a click or cookie", 
   for (const headers of [
     { "x-ops-telemetry-test": "1" },
     ...[
+      { "cf-connecting-ip": "" }, { "cf-connecting-ip": "2a06:98c0:3600::103" },
+      { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "cross-site" },
+      { "user-agent": "Mozilla/5.0 Playwright" }, { "user-agent": "Mozilla/5.0 meta-externalagent" },
+      { "x-middleware-prefetch": "1" }, { "sec-purpose": "speculation" },
       { "sec-fetch-site": "none" }, { "sec-fetch-site": "" }, { "sec-fetch-user": "" }, { "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe" },
       { "user-agent": "" }, { "user-agent": "curl/8" }, { "user-agent": "Mozilla/5.0 HeadlessChrome" },
       { "user-agent": "Mozilla/5.0 Googlebot" }, { "x-pistack-internal": "1" },
@@ -520,4 +526,79 @@ it("handles $19 pack credit grant, idempotency, atomic single export redemption,
   await event("order.refunded", { ...order, total_amount: 1900, refunded_amount: 1900 }, 1000, "evt_pack_ref");
   expect((await send("/api/v1/export-csv", { sessionId: winnerSessionId })).status).toBe(402);
   expect((await send("/api/v1/billing/activate-license", { receiptId: orderId, email }, { "X-Workspace-Id": "ws_third" })).status).toBe(402);
+});
+
+it("defaults checkout aliases and public offers to the one-time pack", async () => {
+  const { send, rpc } = fixture();
+  for (const path of ["/checkout", "/api/checkout/"]) {
+    expect((await send(path, undefined, {}, "GET")).headers.get("location")).toBe(pack19Checkout);
+  }
+  const banned = /workbench|deterministic|non-summing|socrata|strictly unbundled|evidence graph|discrepancy sheet|co-pilot/i;
+  const pack = origin + "/checkout/pack19";
+  const pro = origin + "/checkout/pro";
+  for (const path of ["/", "/pricing", "/llms.txt", "/.well-known/mcp/server-card.json",
+    "/.well-known/mcp.json", "/tally-vendor-reconciliation", "/xero-supplier-statement-reconciliation",
+    "/quickbooks-ap-reconciliation", "/google-sheets-addon", "/sheets-addon", "/privacy", "/terms", "/support"]) {
+    const response = await send(path, undefined, {}, "GET");
+    expect(response.status, path).toBe(200);
+    if (path.endsWith("server-card.json")) expect(response.headers.has("set-cookie")).toBe(false);
+    const text = await response.text();
+    expect(text, path).not.toMatch(banned);
+    if (text.includes(pro)) {
+      expect(text, path).toContain(pack);
+      expect(text.indexOf(pack), path).toBeLessThan(text.indexOf(pro));
+    }
+    if (["/", "/pricing"].includes(path)) {
+      expect(text.match(/href="[^"]+\/checkout\/\w+"/)?.[0]).toBe('href="' + pack + '"');
+      expect(text).toMatch(/data-upgrade-tier="pack19"[^>]*>[^]*?<\/a>\s*(?:<\/div>\s*)?<details class="price-feedback"[^>]*>\s*<summary[^>]*>Need a lower price\? Tell us what's fair\.<\/summary>/);
+      expect(text).not.toMatch(/<details[^>]*class="price-feedback"[^>]*\bopen\b/);
+    }
+  }
+  const list = (await rpc({}, {}, reconcile, "tools/list")).result;
+  for (const { description } of list.tools) {
+    expect(description).not.toMatch(banned);
+    expect(description).toContain(pro);
+    expect(description.indexOf(pack)).toBeLessThan(description.indexOf(pro));
+  }
+});
+
+it("attributes successful MCP calls to exact tools and only allowlisted client families", async () => {
+  const { send } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  for (const [name, client, agent, expected] of [
+    [summary, "Claude Desktop", "private@example.com", "claude-desktop"],
+    [reconcile, " Cursor ", "private@example.com", "cursor"],
+    [summary, "private@example.com", "codex-mcp-client/1.0", "codex-mcp-client"],
+    [summary, "claude-code private@example.com", "private@example.com", "unknown"],
+  ]) {
+    spy.mockClear();
+    await send("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name, arguments: rows("A"), _meta: { clientInfo: { name: client } } } },
+      { "x-ops-telemetry-test": "1", "user-agent": agent });
+    const calls = spy.mock.calls.filter(([url, init]) => url === "https://ops.pistacks.com/v1/ingest" && JSON.parse(String(init?.body)).stage === "mcp_call");
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ toolName: name, clientInfo: { name: expected } });
+    expect(JSON.stringify(calls)).not.toContain("private@example.com");
+  }
+});
+
+it("keys checkout actors by address without forwarding raw IPs", async () => {
+  const { send, env } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  for (const path of ["/checkout/pack19", "/checkout/pro", "/checkout/pack19"]) {
+    if (spy.mock.calls.length === 2) Object.assign(env, { OPS_EVAL_INGEST_TOKEN: "rotated-test-key" });
+    await send(path, undefined, { ...navigation, "cf-connecting-ip": "192.0.2.1" }, "GET");
+  }
+  await send("/checkout/pack19", undefined, { ...navigation, "sec-fetch-site": "none" }, "GET");
+  const hashes = spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).ipHash);
+  expect(hashes).toHaveLength(3);
+  expect(hashes[0]).toMatch(/^[a-f0-9]{16}$/);
+  expect(hashes[1]).toBe(hashes[0]);
+  expect(hashes[2]).not.toBe(hashes[0]);
+  Object.assign(env, { OPS_EVAL_INGEST_TOKEN: undefined });
+  const redirect = await send("/checkout/pack19", undefined, navigation, "GET");
+  expect(redirect.status).toBe(307);
+  expect(redirect.headers.has("set-cookie")).toBe(false);
+  expect(spy).toHaveBeenCalledTimes(3);
+  expect(JSON.stringify(spy.mock.calls)).not.toContain("192.0.2.1");
 });

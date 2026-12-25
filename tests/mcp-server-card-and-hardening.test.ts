@@ -5,7 +5,7 @@ import worker from "../src/index";
 import { handleClearReconMcpPost } from "../src/mcp/server";
 import type { OpsEventPayload } from "../src/opsTelemetry";
 
-const TRACKED = "https://clearrecon.pistacks.com/checkout/pro";
+const TRACKED = "https://clearrecon.pistacks.com/checkout/pack19";
 const POLAR_LIVE_TEST_URL = "https://buy.polar.sh/polar_cl_0eh5MwZZx9fTGsSoGMgkKQVzDTNADz4HV7czv0lcTgz";
 
 function createTestEnv(polarCheckoutUrl: string = POLAR_LIVE_TEST_URL): Env {

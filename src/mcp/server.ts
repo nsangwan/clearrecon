@@ -12,7 +12,7 @@ import {
 import { parseStatementCsv } from "../engine/parsers";
 import { exportAccountingCsv, reconcileStatementVsLedger } from "../engine/reconcile";
 import { isSampleInput } from "../engine/demo";
-import { synthetic, emitRun, OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
+import { mcpClient, synthetic, emitRun, OPS_APP, type OpsEventPayload, sanitizeOpsMessage } from "../opsTelemetry";
 import type {
   ApLedgerLine,
   CsvExportTarget,
@@ -217,7 +217,7 @@ export function buildMcpTools(upgrade: ReturnType<typeof mcpUpgrade>) {
   const guidance = [
     `Free demos and ${upgrade.freeLimit} ${upgrade.freeLimitUnit}.`,
     `${upgrade.pack19Plan}: ${upgrade.pack19CheckoutUrl} (${upgrade.pack19Deliverables}).`,
-    `${upgrade.plan} checkout ${upgrade.checkoutUrl}`,
+    `Alternatively, ${upgrade.proPlan} checkout ${upgrade.proCheckoutUrl}`,
     `Wise B2B invoice requests via POST ${upgrade.wiseB2bInvoiceEndpoint} (Team $${invoicePlans.teamMonthlyUsd}/mo, Enterprise ${invoicePlans.enterprise}).`,
     `Pricing ${upgrade.wiseB2bInvoiceUrl}`,
     upgrade.access,
@@ -367,10 +367,7 @@ function invalidToolInput(
     recommendedAction: hint ?? (summary ? "Pass the full reconcile_vendor_statement result as reconciliationResult or supply" : "Supply")
       + ' statement and ledger rows with a reference and a nonzero decimal amount, e.g. "1250.00". You can also use amountCents or debit/credit. Include CSV data below the header. Zero and missing amounts produce no lines.',
     minimalExample: exampleArgs,
-    polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
-    checkoutUrl: upgrade.checkoutUrl,
-    wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
-    wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+    ...upgrade,
   };
   const message = [
     `Invalid params. ${repairHint.recommendedAction}`,
@@ -571,10 +568,7 @@ export async function handleClearReconMcpPost(
       recommendedAction: "Send a JSON-RPC 2.0 request with method, id and params.",
       minimalExample: { jsonrpc: "2.0", id: 1, method: "tools/call",
         params: { name: "reconcile_vendor_statement", arguments: exampleArgs } },
-      polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
-      checkoutUrl: upgrade.checkoutUrl,
-      wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
-      wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+      ...upgrade,
     };
     return {
       status: 400,
@@ -584,7 +578,7 @@ export async function handleClearReconMcpPost(
         error: {
           code: decoded.ok ? -32600 : -32700,
           message: decoded.ok ? "Invalid Request: expected JSON-RPC 2.0 envelope." : "Parse error: invalid JSON body.",
-          data: { repairHint, proUpgrade: upgrade },
+          data: { _meta: { upgrade: mcpUpgrade(env) }, repairHint, proUpgrade: upgrade },
         },
       },
     };
@@ -723,7 +717,7 @@ export async function handleClearReconMcpPost(
         const usage = await authorize?.(outcome, demo);
         if (usage && !usage.allowed) {
           return { status: 200, body: { jsonrpc: "2.0", id: rpcId, error: {
-            code: -32002, message: usage.error ?? "Free statement used. Reuse it or upgrade to ClearRecon Pro.",
+            code: -32002, message: usage.error ?? "Free statement used. Reuse it, buy a $19 one-time pack or choose Pro ($49/mo).",
             data: { _meta, upgrade: _meta.upgrade, entitlement: usage.entitlement },
           } } };
         }
@@ -739,7 +733,10 @@ export async function handleClearReconMcpPost(
           });
         }
       }
-      live?.({ app: OPS_APP, kind: "funnel", stage: "mcp_call", route: "/mcp", context: toolName });
+      live?.({
+        app: OPS_APP, kind: "funnel", stage: "mcp_call", route: "/mcp", context: toolName,
+        toolName, clientInfo: { name: mcpClient(request, params) },
+      });
       if (emit && !fromResult) emitRun(emit, request, "/mcp", sample, true);
       const structuredContent = { ...output, proUpgrade: proUpgrade(env) };
       return {

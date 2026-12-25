@@ -56,7 +56,7 @@ describe("MCP input repair", () => {
     expect(res.status).toBe(400);
     const hint = JSON.parse(JSON.stringify(res.body)).error.data.repairHint;
     expect(hint).toMatchObject({
-      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pro",
+      checkoutUrl: "https://clearrecon.pistacks.com/checkout/pack19",
       wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
     });
     for (const text of [JSON.stringify(hint.minimalExample), JSON.stringify(JSON.stringify(hint.minimalExample))]) {

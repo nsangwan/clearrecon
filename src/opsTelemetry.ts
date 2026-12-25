@@ -1,7 +1,36 @@
+import { createHmac } from "node:crypto";
+
 export const OPS_INGEST_URL = "https://ops.pistacks.com/v1/ingest";
 export const OPS_APP = "clearrecon";
 export const SENTRY_DSN =
   "https://a6ece365d66b333fa3150821380f3691@o4511750465650688.ingest.de.sentry.io/4512593906761808";
+
+// Scope the HMAC to checkout analytics. Never send the address to Ops.
+export function checkoutIpHash(request: Request, key?: string): string | undefined {
+  const ip = request.headers.get("cf-connecting-ip");
+  // Cloudflare assigns a shared sentinel to cross-zone Worker subrequests.
+  if (!ip || !key || ip === "2a06:98c0:3600::103") return undefined;
+  return createHmac("sha256", key).update(OPS_APP + ":checkout:" + ip).digest("hex").slice(0, 16);
+}
+
+const clients = new Set([
+  "claude", "claude-ai", "claude-desktop", "claude-code", "claude-vscode",
+  "chatgpt", "codex", "codex-mcp-client", "cursor", "vscode", "cline", "windsurf",
+  "gemini-cli", "mcp-inspector", "inspector", "mcp-remote",
+]);
+
+// Stateless MCP calls may omit the initialize payload. Only forward known families.
+export function mcpClient(request: Request, params: Record<string, unknown>): string {
+  const meta = params._meta as { clientInfo?: { name?: unknown } } | undefined;
+  const info = params.clientInfo as { name?: unknown } | undefined;
+  const agent = request.headers.get("user-agent")?.split(/[\s/]/, 1)[0];
+  for (const raw of [meta?.clientInfo?.name, info?.name, request.headers.get("mcp-client-name"), agent]) {
+    if (typeof raw !== "string" || raw.length > 64) continue;
+    const label = raw.trim().toLowerCase().replace(/ +/g, "-");
+    if (clients.has(label)) return label;
+  }
+  return "unknown";
+}
 
 export type OpsEventPayload =
   | {
@@ -18,6 +47,9 @@ export type OpsEventPayload =
       stage: "pageview" | "sample_run" | "real_run" | "own_data_success" | "mcp_call" | "upgrade_click" | "lead_intent" | "export" | "checkout_paid";
       route: string;
       context?: string;
+      ipHash?: string;
+      toolName?: string;
+      clientInfo?: { name: string };
     }
   | {
       app: string;
@@ -266,7 +298,9 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
     };
     const ua = event.kind === "funnel" && event.stage === "checkout_paid"
       ? "ClearRecon-Billing/1.0" : request?.headers.get("user-agent");
-    if (ua) headers["User-Agent"] = ua;
+    if (event.kind === "funnel" && event.stage === "mcp_call") {
+      headers["User-Agent"] = "ClearRecon-MCP/1.0";
+    } else if (ua) headers["User-Agent"] = ua;
     // Workspace, dispute and receipt URLs must never reach Ops.
     const opsTask = fetch(OPS_INGEST_URL, {
       method: "POST",

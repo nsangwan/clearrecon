@@ -1,6 +1,6 @@
 import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
-import { CLEARRECON_CANONICAL_ORIGIN, CHECKOUT_URL, PACK19_CHECKOUT_URL } from "../distribution";
+import { CLEARRECON_CANONICAL_ORIGIN, PRO_CHECKOUT_URL, PACK19_CHECKOUT_URL } from "../distribution";
 import {
   DEMO_QBO_LEDGER_CSV,
   DEMO_STATEMENT_CSV,
@@ -100,12 +100,12 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
   };
 
   const navItems = [
-    { href: "/", label: "Open 5-Pass Workbench" },
+    { href: "/", label: "Open 5-Pass Reconciliation Tool" },
     { href: "/tally-vendor-reconciliation", label: "TallyPrime (Dr/Cr)" },
     { href: "/xero-supplier-statement-reconciliation", label: "Xero AP" },
     { href: "/quickbooks-ap-reconciliation", label: "QuickBooks Online" },
     { href: "/google-sheets-addon", label: "Google Sheets Add-on" },
-    { href: "/pricing", label: "Pricing ($49/mo Pro)" },
+    { href: "/pricing", label: "Pricing ($19 pack / $49/mo Pro)" },
   ];
 
   const faqHtml =
@@ -394,7 +394,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
 <body>
   <div class="closing-strip" role="region" aria-label="Year-End AP Closing & MCP Availability">
     <span><strong>Year-End AP Closing Engine:</strong> 5-pass integer-cent matching ($0.00 floating-point drift) across TallyPrime, Xero, QuickBooks, Google Sheets &amp; Claude/Cursor MCP (<code>/mcp</code>).</span>
-    <a href="${escapeHtml(opts.polarCheckoutUrl)}" data-upgrade-cta="seo-top-strip" data-upgrade-tier="pro">Upgrade to ClearRecon Pro ($49/mo) →</a>
+    <a href="${escapeHtml(PACK19_CHECKOUT_URL)}" data-upgrade-cta="seo-top-strip" data-upgrade-tier="pack19">Buy the $19 one-time pack →</a>
   </div>
   <header>
     <div class="nav-wrap">
@@ -417,24 +417,23 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
   <main>
     ${opts.bodyHtml}
 
+    ${opts.path === "/pricing" ? `<article class="doc-card" id="upgrade-pro">${wiseInvoiceOffer}</article>` : `
     <section class="pro-banner" id="upgrade-pro" aria-labelledby="pro-cta-heading">
       <div>
-        <h2 id="pro-cta-heading">Close Every Supplier Account Faster — ClearRecon Pro ($49/mo)</h2>
-        <p>Run unlimited monthly supplier statement reconciliations across TallyPrime, Xero, QuickBooks Online, and Google Sheets, persist learned vendor wire-fee write-off rules, and send unlimited 1-click vendor dispute packets.</p>
+        <h2 id="pro-cta-heading">Single-Period Pack · $19 one-time</h2>
+        <p>Reconcile one supplier statement and export an ERP CSV. No renewal.</p>
+        <a style="color:inherit" href="${escapeHtml(opts.polarCheckoutUrl)}" data-upgrade-cta="seo-pro-banner" data-upgrade-tier="pro">Or choose Pro for unlimited reconciliations · $49/mo</a>
       </div>
-      <a class="cta-btn cta-primary" href="${escapeHtml(opts.polarCheckoutUrl)}" data-upgrade-cta="seo-pro-banner" data-upgrade-tier="pro">
-        <span class="cta-title">Unlock ClearRecon Pro — $49/month</span>
-        <span class="cta-desc">Pay by card via Polar · Activate with your receipt · Unlimited suppliers</span>
+      <a class="cta-btn cta-primary" href="${PACK19_CHECKOUT_URL}" data-upgrade-cta="seo-pack19" data-upgrade-tier="pack19">
+        <span class="cta-title">Buy $19 One-Time Pack</span>
       </a>
-    </section>
-
-    ${opts.path === "/pricing" ? `<article class="doc-card">${wiseInvoiceOffer}</article>` : ""}
+    </section>`}
     ${faqHtml}
   </main>
   <footer>
-    <div>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Deterministic Penny-Exact Supplier Statement &amp; AP Reconciliation Engine</div>
+    <div>ClearRecon by <a href="https://pistacks.com">PiStack</a> — Penny-Exact Supplier Statement &amp; AP Reconciliation Engine</div>
     <nav aria-label="Footer navigation">
-      <a href="/">5-Pass Workbench</a>
+      <a href="/">5-Pass Reconciliation Tool</a>
       <a href="/tally-vendor-reconciliation">TallyPrime Reconciliation</a>
       <a href="/xero-supplier-statement-reconciliation">Xero Reconciliation</a>
       <a href="/quickbooks-ap-reconciliation">QuickBooks Reconciliation</a>
@@ -505,7 +504,7 @@ function buildSampleRunnerScript(buttonId: string, outputId: string, ledgerCsv: 
 }
 
 export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = CHECKOUT_URL;
+  const polarUrl = PRO_CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -516,15 +515,15 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=tally">
           <span class="cta-title">Open Pre-Filled TallyPrime vs Supplier Statement Demo</span>
-          <span class="cta-desc">Loads a live Tally Sundry Creditor CSV (Purchase Cr / Payment Dr) into the 5-Pass Workbench</span>
+          <span class="cta-desc">Loads a live Tally Sundry Creditor CSV (Purchase Cr / Payment Dr) into the 5-Pass Reconciliation Tool</span>
         </a>
         <button type="button" id="run-tally-sample-btn" class="cta-btn cta-dark">
           <span class="cta-title">Trigger 1-Click Tally 5-Pass Sample Reconciliation Here</span>
           <span class="cta-desc">Executes POST /api/v1/reconcile live and proves $0.00 unexplained drift below</span>
         </button>
-        <a class="cta-btn" href="${escapeHtml(polarUrl)}">
-          <span class="cta-title">CA Firms &amp; AP Teams — ClearRecon Pro $49/mo</span>
-          <span class="cta-desc">Reconcile unlimited Sundry Creditors with saved vendor tolerance rules</span>
+        <a class="cta-btn" href="${PACK19_CHECKOUT_URL}">
+          <span class="cta-title">Buy the $19 Single-Period Pack</span>
+          <span class="cta-desc">One reconciliation and ERP CSV export · No renewal</span>
         </a>
       </div>
 
@@ -560,7 +559,7 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
     path: "/tally-vendor-reconciliation",
     title: "TallyPrime Vendor & Party Ledger Reconciliation Tool (5-Pass Penny-Exact) — ClearRecon",
     description:
-      "Reconcile TallyPrime Sundry Creditor party ledgers (Cr/Dr vouchers, Indian lakh formatting, NEFT/RTGS split payments) against supplier PDF and Excel statements with 100% deterministic balance proof.",
+      "Reconcile TallyPrime Sundry Creditor party ledgers (Cr/Dr vouchers, Indian lakh formatting, NEFT/RTGS split payments) against supplier PDF and Excel statements with 100% balance proof.",
     softwareName: "ClearRecon — TallyPrime Vendor & Party Ledger Reconciler",
     featureList: [
       "Automatic TallyPrime Sundry Creditor CSV detection (Particulars, Vch Type, Vch No., Debit/Credit, Cr/Dr suffixes)",
@@ -593,7 +592,7 @@ export function renderTallyReconciliationPage(env: Env, publicBaseUrl: string): 
 }
 
 export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = CHECKOUT_URL;
+  const polarUrl = PRO_CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -603,16 +602,16 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=xero">
-          <span class="cta-title">Launch Pre-Filled Xero vs DHL Statement in Workbench</span>
+          <span class="cta-title">Launch Pre-Filled Xero vs DHL Statement in Reconciliation Tool</span>
           <span class="cta-desc">Runs all 5 passes on a Xero ACCPAY / ACCPAYPAYMENT export and builds a live vendor dispute packet</span>
         </a>
         <button type="button" id="run-xero-sample-btn" class="cta-btn cta-dark">
           <span class="cta-title">Run Instant 1-Click Xero Sample Reconciliation Here</span>
           <span class="cta-desc">Proves the $2,582.50 Xero vs Supplier closing gap to $0.00 unexplained drift live</span>
         </button>
-        <a class="cta-btn" href="${escapeHtml(polarUrl)}">
-          <span class="cta-title">Bookkeepers &amp; Finance Teams — Pro $49/mo</span>
-          <span class="cta-desc">Unlimited Xero supplier reconciliations, learned bank-fee rules &amp; Xero CSV bill imports</span>
+        <a class="cta-btn" href="${PACK19_CHECKOUT_URL}">
+          <span class="cta-title">Buy the $19 Single-Period Pack</span>
+          <span class="cta-desc">One reconciliation and ERP CSV export · No renewal</span>
         </a>
       </div>
 
@@ -623,7 +622,7 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
       <div class="grid-3">
         <div class="feature-box">
           <h3>Xero Batch Payment Unbundling (Pass 4)</h3>
-          <p>When Xero exports individual <code>ACCPAYPAYMENT</code> allocations (<code>-$680.00</code> and <code>-$450.00</code>) while the vendor's statement shows one lump wire receipt (<code>$1,130.00</code>), Pass 4 pairs them deterministically via integer subset-sum.</p>
+          <p>When Xero exports individual <code>ACCPAYPAYMENT</code> allocations (<code>-$680.00</code> and <code>-$450.00</code>) while the vendor's statement shows one lump wire receipt (<code>$1,130.00</code>), Pass 4 pairs them via integer subset-sum.</p>
         </div>
         <div class="feature-box">
           <h3>1-Click Xero Bills Import CSV</h3>
@@ -663,7 +662,7 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
       {
         question: "How do learned vendor rules work for recurring SWIFT / intermediary wire fees?",
         answer:
-          "Tell the Exception Co-Pilot once (for example: 'For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges and ignore payments within 3 days of cutoff'). ClearRecon stores that rule in your isolated SQLite Durable Object workspace and applies it automatically on every future statement.",
+          "Tell the Exception Assistant once (for example: 'For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges and ignore payments within 3 days of cutoff'). ClearRecon stores that rule in your isolated SQLite Durable Object workspace and applies it automatically on every future statement.",
       },
     ],
     polarCheckoutUrl: polarUrl,
@@ -673,7 +672,7 @@ export function renderXeroReconciliationPage(env: Env, publicBaseUrl: string): s
 }
 
 export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = CHECKOUT_URL;
+  const polarUrl = PRO_CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
@@ -683,16 +682,16 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=qbo">
-          <span class="cta-title">Open Pre-Filled QuickBooks Online AP Demo in Workbench</span>
+          <span class="cta-title">Open Pre-Filled QuickBooks Online AP Demo in Reconciliation Tool</span>
           <span class="cta-desc">Loads a QBO Vendor Transaction CSV (Bill &amp; Bill Payment) and runs all 5 matching passes</span>
         </a>
         <button type="button" id="run-qbo-sample-btn" class="cta-btn cta-dark">
           <span class="cta-title">Run 1-Click QuickBooks Statement Reconciliation Here</span>
           <span class="cta-desc">Executes live 5-pass QBO matching and displays the penny-exact Balance Proof equation</span>
         </button>
-        <a class="cta-btn" href="${escapeHtml(polarUrl)}">
-          <span class="cta-title">CAS Practices &amp; Controllers — Pro $49/mo</span>
-          <span class="cta-desc">Unlimited monthly QBO vendor reconciliations + QBO CSV adjustment exports</span>
+        <a class="cta-btn" href="${PACK19_CHECKOUT_URL}">
+          <span class="cta-title">Buy the $19 Single-Period Pack</span>
+          <span class="cta-desc">One reconciliation and ERP CSV export · No renewal</span>
         </a>
       </div>
 
@@ -725,7 +724,7 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
     softwareName: "ClearRecon — QuickBooks Online AP Statement Reconciler",
     featureList: [
       "Automatic QuickBooks Online Vendor Transaction CSV header discovery and US date normalization",
-      "5-pass deterministic integer-cent reconciliation across Bills, Vendor Credits, and Bill Payments",
+      "5-pass integer-cent reconciliation across Bills, Vendor Credits, and Bill Payments",
       "Duplicate supplier billing detection before ACH or check runs release cash",
       "QuickBooks Online missing-bills CSV export and 1-click shareable vendor copy-request packets",
     ],
@@ -733,7 +732,7 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
       {
         question: "Does QuickBooks Online have native vendor statement reconciliation?",
         answer:
-          "QuickBooks Online's Reconcile module is built for asset and bank/credit-card accounts against bank statements. Reconciling individual Accounts Payable vendor sub-ledgers against supplier statements typically forces QBO bookkeepers into manual Excel ticking—which ClearRecon replaces with a deterministic 5-pass integer-cent engine.",
+          "QuickBooks Online's Reconcile module is built for asset and bank/credit-card accounts against bank statements. Reconciling individual Accounts Payable vendor sub-ledgers against supplier statements typically forces QBO bookkeepers into manual Excel ticking—which ClearRecon replaces with a 5-pass integer-cent engine.",
       },
       {
         question: "Do I need to connect OAuth credentials to my client's QuickBooks Online company?",
@@ -743,7 +742,7 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
       {
         question: "What if the supplier sends only a PDF or pasted email table instead of CSV?",
         answer:
-          "Click 'Extract raw pasted PDF / email statement text' in the Workbench (or call POST /api/v1/extract-statement). ClearRecon extracts structured lines and verifies Opening + Lines == Closing Balance in integer cents before matching against QuickBooks.",
+          "Click 'Extract raw pasted PDF / email statement text' in the Reconciliation Tool (or call POST /api/v1/extract-statement). ClearRecon extracts structured lines and verifies Opening + Lines == Closing Balance in integer cents before matching against QuickBooks.",
       },
     ],
     polarCheckoutUrl: polarUrl,
@@ -753,29 +752,29 @@ export function renderQuickBooksReconciliationPage(env: Env, publicBaseUrl: stri
 }
 
 export function renderGoogleSheetsAddonSeoPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = CHECKOUT_URL;
+  const polarUrl = PRO_CHECKOUT_URL;
 
   const bodyHtml = `
     <article class="doc-card">
       <span class="pill">Zero-Drive-Access Security (spreadsheets.currentonly) · Sidebar + REST + MCP</span>
       <h1>ClearRecon for Google Sheets — 0-Install AP Sidebar &amp; API Workflow Guide</h1>
-      <p class="lead">Run reconciliation from your Google Sheets sidebar or paste both exports into the workbench. ClearRecon gives AP teams a 5-pass, penny-exact closing balance proof and a shareable supplier dispute packet at <code>/dispute/:token</code>.</p>
+      <p class="lead">Run reconciliation from your Google Sheets sidebar or paste both exports into the reconciliation tool. ClearRecon gives AP teams a 5-pass, penny-exact closing balance proof and a shareable supplier dispute packet at <code>/dispute/:token</code>.</p>
 
       <div class="cta-grid">
         <a class="cta-btn cta-primary" href="/?preset=xero">
-          <span class="cta-title">Test Copy-Paste TSV Workflow in Live Workbench First</span>
+          <span class="cta-title">Test Copy-Paste TSV Workflow in Live Reconciliation Tool First</span>
           <span class="cta-desc">ClearRecon natively parses tab-separated cells copied straight from Google Sheets</span>
         </a>
-        <a class="cta-btn cta-dark" href="${escapeHtml(polarUrl)}">
-          <span class="cta-title">Unlock Unlimited Sheets Reconciliations — Pro $49/mo</span>
-          <span class="cta-desc">Share one Pro workspace ID across your workbook sidebar &amp; web workbench</span>
+        <a class="cta-btn" href="${PACK19_CHECKOUT_URL}">
+          <span class="cta-title">Buy the $19 Single-Period Pack</span>
+          <span class="cta-desc">One reconciliation and ERP CSV export · No renewal</span>
         </a>
       </div>
 
       <h2>Workflow A: 0-Install Direct Google Sheets Copy-Paste (10 Seconds)</h2>
       <ol>
         <li>Select your AP Ledger range in Google Sheets (including headers) and press <code>Cmd+C</code> / <code>Ctrl+C</code>.</li>
-        <li>Paste directly into the <strong>AP Ledger Export</strong> pane on <a href="/">ClearRecon Workbench</a> — ClearRecon's delimiter detector recognizes Google Sheets tab-separated (<code>TSV</code>) cells automatically.</li>
+        <li>Paste directly into the <strong>AP Ledger Export</strong> pane on <a href="/">ClearRecon Reconciliation Tool</a> — ClearRecon's delimiter detector recognizes Google Sheets tab-separated (<code>TSV</code>) cells automatically.</li>
         <li>Paste the vendor's CSV, Sheets tab, or raw PDF statement text on the left and click <strong>Run 5-pass penny-exact reconciliation</strong>.</li>
       </ol>
 
@@ -844,12 +843,12 @@ export function renderInvoiceFallback(): string {
     <title>ClearRecon Pro · Wise B2B invoice</title>
     <style>body{margin:8vh auto;padding:1.5rem;max-width:32rem;color:#102e40;font:1rem/1.6 system-ui}
     a{color:#056354}.cta-btn{display:inline-block;padding:.75rem 1rem;background:#056354;color:white;border-radius:.5rem}</style>
-    <main><h1>ClearRecon Pro</h1><p>Card checkout is temporarily unavailable.</p>
+    <main><h1>ClearRecon checkout</h1><p>Card checkout is temporarily unavailable.</p>
     ${wiseInvoiceOffer}<p><a href="/">Return to ClearRecon</a></p></main></html>`;
 }
 
 export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): string {
-  const polarUrl = CHECKOUT_URL;
+  const polarUrl = PRO_CHECKOUT_URL;
   const pack19Url = PACK19_CHECKOUT_URL;
 
   const priceFeedbackBlock = (plan: "pack19" | "pro") => `<details class="price-feedback">
@@ -869,8 +868,8 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
 
   const bodyHtml = `
     <article class="doc-card">
-      <span class="pill">Start With $19 One-Time or Go Unlimited on Pro</span>
-      <h1>ClearRecon Pricing — One-Time Close Pack or Unlimited Monthly Plan</h1>
+      <span class="pill">One statement or unlimited reconciliations</span>
+      <h1>ClearRecon pricing</h1>
       <p class="lead">Test the 5-pass matching engine on built-in TallyPrime, Xero, and QuickBooks demos plus <strong>1 custom supplier statement free</strong> with zero signup. Buy a <strong>$19 One-Time Pack</strong> for a single close with no auto-renewal, or choose <strong>ClearRecon Pro ($49/month)</strong> for unlimited supplier reconciliations.</p>
 
       <div class="grid-3">
@@ -892,7 +891,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
         </div>
 
         <div class="feature-box" style="border:2px solid var(--emerald);background:#ffffff;">
-          <span class="pill">Lowest Friction · Zero Auto-Renewal</span>
+          <span class="pill">Pay once · No renewal</span>
           <h3>Single-Period Pack</h3>
           <p style="font-size:1.75rem;font-weight:800;margin:0.25rem 0;">$19 <span style="font-size:0.9rem;font-weight:500;color:var(--muted);">one-time</span></p>
           <p>For one month-end close, year-end catch-up, or single supplier audit. Never renews.</p>

@@ -1,7 +1,7 @@
 import { internalQueryMarkers } from "../opsTelemetry";
 import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
-import { CHECKOUT_URL, PACK19_CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
+import { PRO_CHECKOUT_URL, PACK19_CHECKOUT_URL, CLEARRECON_CANONICAL_ORIGIN, DIAGNOSTICS } from "../distribution";
 import {
   DEMO_CURRENCY,
   DEMO_CUTOFF_DATE,
@@ -360,7 +360,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       min-block-size: 155px;
     }
 
-    .split-workbench {
+    .split-inputs {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
       gap: 1.15rem;
@@ -622,7 +622,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
     .tag-emerald { background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border); }
     .tag-blue { background: var(--accent-soft); color: var(--accent); border: 1px solid #93c5fd; }
 
-    /* Co-pilot chat */
+    /* Assistant chat */
     .copilot-grid {
       display: grid;
       grid-template-columns: 1.5fr 1fr;
@@ -805,10 +805,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
   </header>
 
   <main>
-    <section class="hero-bar" aria-labelledby="workbench-heading">
+    <section class="hero-bar" aria-labelledby="recon-heading">
       <div class="hero-copy">
         <p class="eyebrow-kicker">Month-End Vendor Statement &amp; ERP Tie-Out</p>
-        <h1 id="workbench-heading">${title}</h1>
+        <h1 id="recon-heading">${title}</h1>
         <p>${description}</p>
         <p>Month-end AP close stalls when a vendor statement demands $3,752.50 while your ERP shows $1,170.00. ClearRecon matches exact refs, transposed typos, wire fees, and bundled remittances across TallyPrime, Xero, QuickBooks, and Zoho Books—proving every cent of the gap.</p>
         <div class="samples" aria-label="One-click examples" role="group">
@@ -849,17 +849,17 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
     <section id="checkout-success-banner" role="status" aria-live="polite" hidden>
       <div>
-        <strong style="color:var(--emerald);font-size:0.96rem">Verify your ClearRecon Pro purchase</strong>
+        <strong style="color:var(--emerald);font-size:0.96rem">Verify your ClearRecon purchase</strong>
         <p>Enter your billing email and Polar order or checkout ID, or use the license key from your receipt.</p>
       </div>
       <button type="button" id="checkout-success-dismiss" class="btn">Dismiss</button>
     </section>
 
     <details id="license">
-      <summary>Activate Pro with a Polar license key or receipt</summary>
+      <summary>Activate a $19 pack or Pro with a receipt or license key</summary>
       <form class="field" style="flex-direction:row">
         <input type="password" id="license-key" aria-label="Polar license key" placeholder="CRCN-..." autocomplete="off" required>
-        <button type="submit" class="btn btn-emerald">Activate Pro</button>
+        <button type="submit" class="btn btn-emerald">Activate license</button>
       </form>
       <form id="receipt-form" class="field" style="flex-direction:row">
         <input id="receipt-id" aria-label="Polar order or checkout ID" placeholder="Polar order or checkout ID" autocomplete="off" required>
@@ -906,7 +906,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       </div>
     </section></details>
 
-    <section class="split-workbench" aria-label="Supplier statement and AP ledger input panes">
+    <section class="split-inputs" aria-label="Supplier statement and AP ledger input panes">
       <div class="pane">
         <div class="pane-head">
           <div>
@@ -963,7 +963,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           <option value="TALLY">TallyPrime Purchase &amp; Debit Note CSV</option>
         </select>
         <button type="button" id="btn-export-csv" class="btn" disabled>
-          Download missing bills &amp; adjustments CSV · Pro
+          Download missing bills &amp; adjustments CSV · $19 pack or Pro
         </button>
       </div>
     </section>
@@ -1546,7 +1546,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
               pack.href = '${PACK19_CHECKOUT_URL}';
               pack.textContent = 'Buy $19 One-Time Pack (No renewal)';
               const upgrade = document.createElement('a');
-              upgrade.href = '${CHECKOUT_URL}';
+              upgrade.href = '${PRO_CHECKOUT_URL}';
               upgrade.textContent = 'Or Go Pro ($49/month)';
               elStatus.append(' ', pack, ' · ', upgrade);
               elStatus.scrollIntoView({ block: 'center' });
@@ -1718,7 +1718,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
               pack.href = '${PACK19_CHECKOUT_URL}';
               pack.textContent = 'Buy $19 One-Time Pack';
               const link = document.createElement('a');
-              link.href = '${CHECKOUT_URL}';
+              link.href = '${PRO_CHECKOUT_URL}';
               link.textContent = 'Or Go Pro · $49/month';
               elStatus.append(pack, ' · ', link);
               elStatus.scrollIntoView({ block: 'center' });
@@ -1741,7 +1741,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         }
       });
 
-      // Co-Pilot Chat & Steering
+      // Assistant Chat & Steering
       const chatLog = document.getElementById('chat-log');
       const chatInput = document.getElementById('chat-input');
 
@@ -1870,8 +1870,13 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           receipt.reset();
           licenseKey.value = '';
           checkoutSuccessBanner.hidden = true;
-          elEntitlement.textContent = 'PRO Plan Active';
-          licenseStatus.textContent = 'Pro is active for this workspace.';
+          if (data.plan === 'pack19') {
+            elEntitlement.textContent = '$19 pack credits remaining: ' + data.packCreditsRemaining;
+            licenseStatus.textContent = 'Pack receipt verified for this workspace.';
+          } else {
+            renderEntitlement({ plan: 'PRO' });
+            licenseStatus.textContent = 'Pro is active for this workspace.';
+          }
           localStorage.setItem(activatedKey, '1');
         } catch {
           licenseStatus.textContent = 'Could not verify your purchase. Please try again.';

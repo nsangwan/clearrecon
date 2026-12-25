@@ -3,7 +3,7 @@ import { priceFeedback } from "./priceFeedback";
 import { runCapture } from "./runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
 import { POLAR_ORG_ID, recoverReceipt, recoverPack19Receipt, receiptKey, POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, getPack19ProductId, checkLicense, polarState } from "./polar";
-import { CHECKOUT_URL, PACK19_CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
+import { PRO_CHECKOUT_URL, PACK19_CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
 import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
@@ -63,7 +63,7 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { OPS_APP, emitOps, emitRun, synthetic, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
+import { checkoutIpHash, OPS_APP, emitOps, emitRun, synthetic, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconWorkspaceDO };
 
@@ -167,18 +167,25 @@ function extractWorkspaceIdFromWebhookPayload(payload: Record<string, unknown>, 
   return null;
 }
 
+const checkoutLinks = {
+  checkoutUrl: PACK19_CHECKOUT_URL,
+  pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+  proCheckoutUrl: PRO_CHECKOUT_URL,
+};
+
 // Checkout links are also published for MCP discovery. Gate only the metric.
 function isCheckoutClick(request: Request): boolean {
   const h = request.headers;
   const agent = h.get("user-agent") ?? "";
   return request.method === "GET" &&
-    ["same-origin", "same-site", "cross-site"].includes(h.get("sec-fetch-site") ?? "") &&
+    h.get("sec-fetch-site") === "same-origin" &&
     h.get("sec-fetch-user") === "?1" &&
     h.get("sec-fetch-mode") === "navigate" &&
     h.get("sec-fetch-dest") === "document" &&
     /^Mozilla\/5\.0 /i.test(agent) &&
-    !/bot|crawl|spider|slurp|preview|headless|curl|wget|python|mcpclient|pistackverifier|lighthouse|gtmetrix|facebookexternalhit/i.test(agent) &&
-    !["sec-purpose", "purpose", "x-purpose", "x-moz"].some(name => /prefetch|prerender|preview/i.test(h.get(name) ?? "")) &&
+    !/bot|crawl|spider|slurp|preview|headless|curl|wget|python|mcpclient|pistackverifier|lighthouse|gtmetrix|facebookexternalhit|facebookcatalog|meta-external|whatsapp|telegram|slack|discord|linkedin|embedly|unfurl|phantomjs|playwright|puppeteer|selenium|pagespeed|pingdom|monitor|scanner|yandex|googleother|google-inspectiontool|bytespider|httpclient|axios|postman/i.test(agent) &&
+    !["sec-purpose", "purpose", "x-purpose", "x-moz", "x-fetch-purpose"].some(name => /prefetch|prerender|preview|speculat|preload/i.test(h.get(name) ?? "")) &&
+    !h.has("x-middleware-prefetch") && !h.has("next-router-prefetch") &&
     !/(?:^|;\s*)__Host-clearrecon_checkout=1(?:;|$)/.test(h.get("cookie") ?? "") &&
     !shouldSkipOpsFetch(request);
 }
@@ -191,7 +198,7 @@ const router = {
       const beacon = '<script defer src="https://ops.pistacks.com/beacon.js" data-app="clearrecon"></script>';
       const internal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || synthetic(request);
       if (internal) {
-        html = html.replaceAll(CHECKOUT_URL, CHECKOUT_URL + "?internal=1");
+        html = html.replaceAll(PRO_CHECKOUT_URL, PRO_CHECKOUT_URL + "?internal=1");
         html = html.replaceAll(PACK19_CHECKOUT_URL, PACK19_CHECKOUT_URL + "?internal=1");
       }
       const skip = internal || pathname.startsWith("/dispute/");
@@ -258,9 +265,11 @@ const router = {
       // =====================================================================
       // HTML PAGES: /, SEO ERP Pages, /pricing, /sheets-addon, /privacy, /terms, /support, /dispute/:token
       // =====================================================================
-      if (/^\/(?:api\/)?checkout\/pack19\/?$/.test(pathname)) {
+      const checkout = pathname.match(/^\/(?:api\/)?checkout(?:\/(pack19|pro|monthly|pro-monthly|polar))?\/?$/);
+      if (checkout) {
         if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
-        const location = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_PACK19_URL"));
+        const pack = !checkout[1] || checkout[1] === "pack19";
+        const location = validatePolarCheckoutUrl(pack ? Reflect.get(env, "POLAR_PACK19_URL") : env.POLAR_CHECKOUT_URL);
         if (!location) {
           const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
             ? jsonResponse({ error: "Checkout unavailable.", upgrade: proUpgrade(env) }, 503)
@@ -270,26 +279,13 @@ const router = {
           return response;
         }
         const headers = new Headers({ Location: location, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
-        if (isCheckoutClick(request)) {
-          report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pack19", context: "pack19" });
-          headers.set("Set-Cookie", "__Host-clearrecon_checkout=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
-        }
-        return new Response(null, { status: 307, headers });
-      }
-      if (/^\/(api\/)?checkout(?:\/(?:pro|monthly|pro-monthly|polar))?\/?$/.test(pathname)) {
-        if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
-        const location = validatePolarCheckoutUrl(Reflect.get(env, "POLAR_CHECKOUT_URL"));
-        if (!location) {
-          const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
-            ? jsonResponse({ error: "Checkout unavailable.", upgrade: proUpgrade(env) }, 503)
-            : htmlResponse(renderInvoiceFallback());
-          response.headers.set("Cache-Control", "no-store");
-          response.headers.set("Vary", "Accept");
-          return response;
-        }
-        const headers = new Headers({ Location: location, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
-        if (isCheckoutClick(request)) {
-          report({ app: OPS_APP, kind: "funnel", stage: "upgrade_click", route: "/checkout/pro", context: "pro" });
+        const ipHash = isCheckoutClick(request) && checkoutIpHash(request, env.OPS_EVAL_INGEST_TOKEN);
+        if (ipHash) {
+          const tier = pack ? "pack19" : "pro";
+          report({
+            app: OPS_APP, kind: "funnel", stage: "upgrade_click",
+            route: "/checkout/" + tier, context: tier, ipHash,
+          });
           headers.set("Set-Cookie", "__Host-clearrecon_checkout=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
         }
         return new Response(null, { status: 307, headers });
@@ -518,8 +514,7 @@ const router = {
               error: key ? "Invalid or expired ClearRecon Pro license key." :
                 "Payment not verified. Check your receipt ID and email, retry shortly or use your Polar license key.",
               upgrade: proUpgrade(env),
-              checkoutUrl: CHECKOUT_URL,
-              pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+              ...checkoutLinks,
             },
             402
           );
@@ -533,7 +528,7 @@ const router = {
           eventType: "license_key.granted",
           workspaceId,
         });
-        if (activated.entitlement.plan !== "PRO") return jsonResponse({ ok: false, checkoutUrl: CHECKOUT_URL, upgrade: proUpgrade(env) }, 402);
+        if (activated.entitlement.plan !== "PRO") return jsonResponse({ ok: false, ...checkoutLinks, upgrade: proUpgrade(env) }, 402);
         return jsonResponse({ ok: true, workspaceId, plan: "pro" });
       }
 
@@ -553,10 +548,7 @@ const router = {
             missingOrInvalidFields: ["rawText"],
             recommendedAction: "Send nonempty statement text in rawText or directly as text/plain. For rows, transactions or lines use an array of text lines. Send structured rows to /api/v1/reconcile.",
             minimalExample: example,
-            polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
-            checkoutUrl: upgrade.checkoutUrl,
-            wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
-            wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+            ...upgrade,
           };
           return jsonResponse(
             {
@@ -626,9 +618,7 @@ const router = {
             ok: false, error, example: reconcileExample, proUpgrade: upgrade,
             repairHint: {
               rule: "INVALID_RECONCILIATION_INPUT", recommendedAction: importHelp, minimalExample: reconcileExample,
-              polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
-              checkoutUrl: upgrade.checkoutUrl, wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
-              wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+              ...upgrade,
             },
           }, 400);
         }
@@ -800,8 +790,7 @@ const router = {
               code: rpcRes.code,
               message: rpcRes.message,
               entitlement: rpcRes.entitlement,
-              checkoutUrl: CHECKOUT_URL,
-              pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+              ...checkoutLinks,
               upgrade: proUpgrade(env, publicBaseUrl),
             },
             402
@@ -856,7 +845,7 @@ const router = {
             {
               ok: false,
               error:
-                "Provide both sessionId and message so the Co-Pilot can inspect your active reconciliation or persist a learned vendor rule.",
+                "Provide both sessionId and message so the assistant can inspect your active reconciliation or persist a learned vendor rule.",
             },
             400
           );
@@ -1048,8 +1037,7 @@ const router = {
             return jsonResponse({
               ok: false,
               error: "ERP CSV export requires a $19 One-Time Pack credit or ClearRecon Pro ($49/month).",
-              checkoutUrl: CHECKOUT_URL,
-              pack19CheckoutUrl: PACK19_CHECKOUT_URL,
+              ...checkoutLinks,
               upgrade: proUpgrade(env),
             }, 402);
           }
@@ -1311,10 +1299,7 @@ const router = {
             rule: "INVALID_STATEMENT", recommendedAction: error.message,
             minimalExample: pathname === "/api/v1/extract-statement"
               ? { rawText: csv, isSample: true } : { statementCsv: csv, ledgerCsv: csv, isSample: true },
-            polarCheckoutUrl: upgrade.polarCheckoutUrl, monthlyUsd: upgrade.monthlyUsd,
-            checkoutUrl: upgrade.checkoutUrl,
-            wiseB2bInvoiceUrl: upgrade.wiseB2bInvoiceUrl,
-            wiseB2bInvoiceEndpoint: upgrade.wiseB2bInvoiceEndpoint,
+            ...upgrade,
           } }, 400);
       }
       if (error instanceof PayloadTooLargeError) {

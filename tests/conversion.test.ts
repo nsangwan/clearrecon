@@ -77,6 +77,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(data).toEqual({
         ok: true,
         checkout: {
+          default: "https://clearrecon.pistacks.com/checkout/pack19",
           pack19: "https://clearrecon.pistacks.com/checkout/pack19",
           pro: "https://clearrecon.pistacks.com/checkout/pro",
         },
@@ -413,7 +414,7 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(res.status).toBe(200);
       const html = await res.text();
       expect(html).toContain('id="checkout-success-banner"');
-      expect(html).toContain("Verify your ClearRecon Pro purchase");
+      expect(html).toContain("Verify your ClearRecon purchase");
       expect(html).toContain('id="wise-invoice-form"');
       expect(html).toContain('name="website"');
       expect(html).toContain('value="USD"');
@@ -432,7 +433,8 @@ describe("ClearRecon conversion endpoints (/api/v1/config, /api/v1/intent, /api/
       expect(res.status).toBe(200);
       const html = await res.text();
       expect(html).not.toContain("/api/v1/intent");
-      expect(html).toContain('data-upgrade-cta="seo-pro-banner"');
+      expect(html).toContain('data-upgrade-cta="pricing-pro"');
+      expect(html).not.toContain('data-upgrade-cta="seo-pro-banner"');
     });
   });
 });

@@ -373,10 +373,10 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
       const recon = rpc.result.structuredContent;
       expect(JSON.parse(rpc.result.content[0].text)).toEqual(recon);
       expect(recon.proUpgrade).toMatchObject({
-        plan: "ClearRecon Pro ($49/mo)",
-        checkoutUrl: CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro",
+        plan: "ClearRecon Single-Period Pack ($19 one-time)", proPlan: "ClearRecon Pro ($49/mo)",
+        checkoutUrl: CLEARRECON_CANONICAL_ORIGIN + "/checkout/pack19",
         mcpEndpoint: "https://clearrecon.pistacks.com/mcp",
-        deliverables: expect.arrayContaining([expect.stringContaining("150 monthly PDF")]),
+        proDeliverables: expect.arrayContaining([expect.stringContaining("150 monthly PDF")]),
       });
       expect(recon.detectedLedgerFormat).toBe(erpCase.format);
       expect(recon.balanceProof.isPennyExact).toBe(true);
@@ -419,7 +419,7 @@ describe("ClearRecon Streamable HTTP MCP Server, ERP SEO Pages, llms.txt & Index
     expect(sumJson.result.isError).toBe(false);
     const summary = sumJson.result.structuredContent;
     expect(JSON.parse(sumJson.result.content[0].text)).toEqual(summary);
-    expect(summary.proUpgrade.checkoutUrl).toBe(CLEARRECON_CANONICAL_ORIGIN + "/checkout/pro");
+    expect(summary.proUpgrade.checkoutUrl).toBe(CLEARRECON_CANONICAL_ORIGIN + "/checkout/pack19");
     expect(summary.isPennyExact).toBe(true);
     expect(summary.actionBuckets.missingInvoicesToRequestPdf).toHaveLength(2);
     expect(summary.actionBuckets.duplicateChargesToReject).toHaveLength(1);
