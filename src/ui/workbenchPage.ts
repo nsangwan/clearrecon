@@ -748,6 +748,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       gap: 0.75rem;
     }
     #use-own { justify-content: center; }
+    details:not([open]) > :not(summary),
+    [data-result-only][hidden] { display: none !important; }
     #use-own[hidden], #checkout-success-banner[hidden] { display: none; }
     #checkout-success-banner p { margin: 0.2rem 0 0; font-size: 0.88rem; color: var(--ink-muted); }
 
@@ -951,11 +953,11 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         <button type="button" id="btn-run-reconcile" class="btn btn-primary">
           Reconcile statement &amp; prove closing balance
         </button>
-        <button type="button" id="btn-create-dispute" class="btn" disabled>
+        <button type="button" id="btn-create-dispute" class="btn" data-result-only hidden disabled>
           Create shareable supplier dispute packet — generates a read-only vendor link for missing PDFs
         </button>
       </div>
-      <div style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:center;">
+      <div data-result-only hidden style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:center;">
         <label for="export-target-select" style="font-size:0.81rem; font-weight:600;">ERP missing-bills CSV target:</label>
         <select id="export-target-select" style="padding:0.48rem 0.65rem; border-radius:7px; border:1px solid var(--border-strong); font-size:0.84rem;">
           <option value="XERO">Xero Bills &amp; Fee Adjustments CSV</option>
@@ -973,14 +975,14 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
     </div>
 
     <button type="button" class="btn btn-emerald" id="use-own" hidden>Use my own statement and ledger</button>
-    <section id="proof-section" class="proof-card" hidden aria-labelledby="proof-heading">
+    <section id="proof-section" class="proof-card" data-result-only hidden aria-labelledby="proof-heading">
       <div class="proof-header">
         <div>
           <h2 id="proof-heading" style="margin:0; font-size:1.08rem;">Closing Balance Proof</h2>
           <p id="proof-subtitle" style="margin:0.15rem 0 0; font-size:0.83rem; color:var(--ink-muted);"></p>
         </div>
         <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.55rem;">
-          <span id="proof-badge" class="proof-badge">VERIFIED TO $0.00 UNEXPLAINED</span>
+          <span id="proof-badge" class="proof-badge"></span>
           <button type="button" id="btn-flag-ops" class="btn" style="font-size:0.78rem; padding:0.35rem 0.7rem;" data-ops-report data-ops-rule="RECON_CSV_OR_MATCH_EDGE_CASE" data-ops-detail="User flagged supplier statement or ERP ledger edge case for auto-fix">
             Flag ERP format or matching edge case — sends anonymized diagnostic rule to PiStack engineering
           </button>
@@ -991,7 +993,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       ${renderResultUpgrade(env)}
     </section>
 
-    <section class="tabs-shell" aria-label="Reconciliation findings and exception Q&amp;A">
+    <section class="tabs-shell" data-result-only hidden aria-label="Reconciliation findings and exception Q&amp;A">
       <div class="tablist" role="tablist" aria-label="Reconciliation result views">
         <button type="button" role="tab" id="tab-exceptions" aria-selected="true">
           Unmatched Exceptions &amp; Missing Invoices (<span id="count-exceptions">0</span>)
@@ -1137,9 +1139,9 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </div>
       </div>
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.65rem; align-items:center;">
-        <a id="dispute-open-link" href="#" target="_blank" rel="noopener" class="btn btn-emerald" style="text-decoration:none;">
+        <button type="button" id="dispute-preview" class="btn btn-emerald">
           Open live supplier dispute packet in new tab to preview what the vendor sees
-        </a>
+        </button>
         <form method="dialog" style="margin:0;">
           <button value="close" class="btn" autofocus>Return to reconciliation</button>
         </form>
@@ -1398,7 +1400,6 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
         const bp = result.balanceProof;
         const ccy = result.currency;
-        document.getElementById('proof-section').hidden = false;
         document.getElementById('proof-subtitle').textContent =
           result.vendorName + ' as of ' + result.statementCutoffDate +
           (result.appliedRule ? ' • Learned rule applied (' + result.appliedRule.vendorName + ')' : '');
@@ -1412,6 +1413,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         proofBadge.textContent = bp.isPennyExact
           ? 'PENNY-EXACT VERIFIED (UNEXPLAINED DIFF: ' + fmtMoney(bp.unexplainedDiffCents, ccy) + ')'
           : 'CHECK VARIANCE: ' + fmtMoney(bp.unexplainedDiffCents, ccy);
+
+        for (const element of document.querySelectorAll('[data-result-only]')) element.hidden = false;
 
         const kpis = [
           ['Statement Closing Balance', fmtMoney(bp.statementClosingCents, ccy)],
@@ -1686,7 +1689,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           }
           const shareUrl = data.shareUrl;
           document.getElementById('dispute-url-field').value = shareUrl;
-          document.getElementById('dispute-open-link').href = shareUrl;
+          document.getElementById('dispute-preview').onclick = () => window.open(shareUrl, '_blank', 'noopener');
           disputeDlg.showModal();
           setStatus('Shareable supplier dispute packet created and penny-verified: ' + shareUrl, 'ok');
           showExportUpgrade('dispute-packet', currentResult);
