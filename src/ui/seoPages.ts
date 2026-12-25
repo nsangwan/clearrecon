@@ -852,9 +852,10 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
   const polarUrl = CHECKOUT_URL;
   const pack19Url = PACK19_CHECKOUT_URL;
 
-  const priceFeedbackBlock = `<details class="price-feedback">
+  const priceFeedbackBlock = (plan: "pack19" | "pro") => `<details class="price-feedback">
             <summary>Need a lower price? Tell us what's fair.</summary>
             <form method="post" action="/api/price-feedback">
+              <input type="hidden" name="plan" value="${plan}">
               <label>Email
                 <input name="email" type="email" autocomplete="email" required maxlength="254" pattern=".+@.+[.].+">
               </label>
@@ -906,7 +907,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <span class="cta-title">Buy $19 One-Time Pack</span>
             <span class="cta-desc">No subscription · Non-expiring single export credit</span>
           </a>
-          ${priceFeedbackBlock}
+          ${priceFeedbackBlock("pack19")}
         </div>
 
         <div class="feature-box" style="border:2px solid var(--accent);background:#ffffff;">
@@ -926,7 +927,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
             <span class="cta-title">Start ClearRecon Pro — $49/mo</span>
             <span class="cta-desc">Activate with your Polar license key</span>
           </a>
-          ${priceFeedbackBlock}
+          ${priceFeedbackBlock("pro")}
         </div>
       </div>
       <script>

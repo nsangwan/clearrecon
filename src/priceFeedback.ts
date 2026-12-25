@@ -32,13 +32,14 @@ export async function priceFeedback(request: Request): Promise<Response> {
   }
   const note = data.note ?? "";
   if (typeof note !== "string" || note.length > 1000) return fail(400, "Use up to 1,000 characters.");
+  const plan = data?.plan === "pack19" ? "pack19" : "pro";
   const targetPrice = suggestedPrice(note.trim());
   try {
     const response = await fetch("https://ops.pistacks.com/v1/evals/price-feedback", {
       method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        app: "clearrecon", plan: "pro", email, targetPrice, note: note.trim(), timestamp: new Date().toISOString(),
+        app: "clearrecon", plan, email, targetPrice, note: note.trim(), timestamp: new Date().toISOString(),
       }),
     });
     if (response.ok) return Response.json({ ok: true });

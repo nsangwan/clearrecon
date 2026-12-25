@@ -30,6 +30,24 @@ export function renderResultUpgrade(env: Env): string {
            style="display:inline-block;padding:0.7rem 1.05rem;border-radius:8px;border:1px solid #99f6e4;color:#ffffff;font-weight:600;text-decoration:none">Or go Pro · $49/mo unlimited</a>
         <span style="font-size:0.84rem;color:#cbd5e1">Instant Polar receipt or license key by email.</span>
       </div>
+      <details class="price-feedback" style="margin-top:0.75rem;font-size:0.9rem">
+        <summary style="cursor:pointer;color:#99f6e4;padding:4px 0;text-underline-offset:3px">Need a lower price? Tell us what's fair.</summary>
+        <form method="post" action="/api/price-feedback" style="margin-top:0.65rem;display:grid;gap:0.65rem;max-width:520px">
+          <input type="hidden" name="plan" value="pro">
+          <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.82rem;color:#e2e8f0">
+            <span>Email</span>
+            <input name="email" type="email" autocomplete="email" required maxlength="254" pattern=".+@.+[.].+"
+                   style="padding:0.5rem 0.65rem;border-radius:7px;border:1px solid #475569;background:#ffffff;color:#0f172a;font-size:0.88rem">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:0.25rem;font-size:0.82rem;color:#e2e8f0">
+            <span>What would you pay, or what was missing? (optional)</span>
+            <textarea name="note" rows="2" maxlength="1000"
+                      style="padding:0.5rem 0.65rem;border-radius:7px;border:1px solid #475569;background:#ffffff;color:#0f172a;font-size:0.86rem;font-family:inherit;resize:vertical"></textarea>
+          </label>
+          <button type="submit" style="justify-self:start;padding:0.5rem 0.9rem;border-radius:7px;border:1px solid #99f6e4;background:rgba(153,246,228,0.14);color:#99f6e4;font:inherit;font-weight:600;cursor:pointer">Send feedback</button>
+        </form>
+        <div role="status" aria-live="polite" style="margin-top:0.5rem;font-size:0.84rem;color:#99f6e4"></div>
+      </details>
       <details id="wise-invoice-panel" style="margin-top:0.95rem;padding-top:0.85rem;border-top:1px solid rgba(255,255,255,0.18)">
         <summary id="wise-invoice-toggle" style="cursor:pointer;font-weight:600;color:#e2e8f0;font-size:0.92rem">
           Need a multi-currency Wise B2B invoice? Request an invoice in USD, EUR, GBP, or CAD
@@ -137,6 +155,36 @@ export const resultUpgradeScript = `
           if (leadStatus) leadStatus.textContent = 'Network error sending request. Email nitin@pistacks.com directly.';
         } finally {
           if (leadSubmit) leadSubmit.disabled = false;
+        }
+      });
+    }
+    const pfForm = proPanel.querySelector('.price-feedback form');
+    if (pfForm) {
+      const pfStatus = pfForm.nextElementSibling;
+      const pfButton = pfForm.querySelector('button[type="submit"]');
+      pfForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (pfButton?.disabled) return;
+        if (pfButton) pfButton.disabled = true;
+        if (pfStatus) pfStatus.textContent = 'Sending…';
+        try {
+          const response = await fetch(pfForm.getAttribute('action') || '/api/price-feedback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.fromEntries(new FormData(pfForm))),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (response.ok && data.ok) {
+            pfForm.reset();
+            pfForm.hidden = true;
+            if (pfStatus) pfStatus.textContent = 'Thank you. We’ve received your feedback.';
+          } else if (pfStatus) {
+            pfStatus.textContent = data.error || 'Please try again.';
+          }
+        } catch {
+          if (pfStatus) pfStatus.textContent = 'We couldn’t send your feedback. Please try again.';
+        } finally {
+          if (pfButton) pfButton.disabled = false;
         }
       });
     }

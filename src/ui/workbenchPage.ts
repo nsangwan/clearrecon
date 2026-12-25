@@ -922,7 +922,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </div>
         <div class="field">
           <label for="statement-csv-input">Supplier statement CSV or tab-separated rows to reconcile</label>
-          <textarea id="statement-csv-input" spellcheck="false" placeholder="Date,Document Ref,Type,Debit,Credit,Currency,Description&#10;2026-11-03,INV-00842,INVOICE,1250.00,,USD,Air Freight Batch"></textarea>
+          <span class="field-hint">Copyable CSV example: <code style="user-select:all;font-family:var(--mono);font-size:0.75rem;background:var(--surface-subtle);padding:0.12rem 0.35rem;border-radius:4px;">date,ref,amount&#10;2026-03-31,INV-1001,1250.00</code></span>
+          <textarea id="statement-csv-input" spellcheck="false" placeholder="date,ref,amount&#10;2026-03-31,INV-1001,1250.00"></textarea>
         </div>
       </div>
 
@@ -939,7 +940,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </div>
         <div class="field">
           <label for="ledger-csv-input">Accounts Payable ledger CSV or Google Sheets rows to compare against vendor statement</label>
-          <textarea id="ledger-csv-input" spellcheck="false" placeholder="*ContactName,*InvoiceNumber,*InvoiceDate,*DueDate,Type,Total,Currency,Description"></textarea>
+          <span class="field-hint">Copyable CSV example: <code style="user-select:all;font-family:var(--mono);font-size:0.75rem;background:var(--surface-subtle);padding:0.12rem 0.35rem;border-radius:4px;">date,ref,amount&#10;2026-03-31,INV-1001,1250.00</code></span>
+          <textarea id="ledger-csv-input" spellcheck="false" placeholder="date,ref,amount&#10;2026-03-31,INV-1001,1250.00"></textarea>
         </div>
       </div>
     </section>
@@ -989,7 +991,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       ${renderResultUpgrade(env)}
     </section>
 
-    <section class="tabs-shell" aria-label="Reconciliation findings and AI exception co-pilot">
+    <section class="tabs-shell" aria-label="Reconciliation findings and exception Q&amp;A">
       <div class="tablist" role="tablist" aria-label="Reconciliation result views">
         <button type="button" role="tab" id="tab-exceptions" aria-selected="true">
           Unmatched Exceptions &amp; Missing Invoices (<span id="count-exceptions">0</span>)
@@ -1097,7 +1099,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <p style="margin:0; font-size:0.86rem; color:var(--ink-muted);">Paste messy text copied from a supplier PDF or email. ClearRecon extracts tabular lines and checks that Opening Balance + Extracted Lines = Closing Balance to the exact cent.</p>
       <div class="field">
         <label for="raw-statement-textarea">Unstructured supplier statement text to parse and balance-verify</label>
-        <textarea id="raw-statement-textarea" style="min-block-size:230px;" spellcheck="false"></textarea>
+        <span class="field-hint">Copyable line example: <code style="user-select:all;font-family:var(--mono);font-size:0.75rem;background:var(--surface-subtle);padding:0.12rem 0.35rem;border-radius:4px;">2026-03-31 INV-1001 1250.00</code></span>
+        <textarea id="raw-statement-textarea" style="min-block-size:230px;" spellcheck="false" placeholder="2026-03-31 INV-1001 1250.00"></textarea>
       </div>
       <div id="extract-feedback" class="status-banner" hidden></div>
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.65rem;">
@@ -1498,14 +1501,19 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       async function executeReconciliation(autoPreview = false) {
         const statementCsv = elStmt.value.trim();
         const ledgerCsv = elLedger.value.trim();
-        if (![statementCsv, ledgerCsv].every(csv => csv.split('\\n').filter(line => line.trim()).length >= 2)) {
-          setStatus('Paste a header and at least one transaction in each pane, or pick a one-click sample above to fill both and run.', 'error');
+        const stmtRows = statementCsv.split(/\\r?\\n/).filter(line => line.trim()).length;
+        const ledgerRows = ledgerCsv.split(/\\r?\\n/).filter(line => line.trim()).length;
+        if (stmtRows < 2 || ledgerRows < 2) {
+          const targetEl = stmtRows < 2 ? elStmt : elLedger;
+          const missingPane = stmtRows < 2 ? 'Supplier Statement' : 'AP Ledger';
+          setStatus(missingPane + ' needs a header row and at least 1 data row below it (for example: date,ref,amount and 2026-03-31,INV-1001,1250.00), or pick a one-click sample above.', 'error');
+          if (targetEl && typeof targetEl.focus === 'function') targetEl.focus();
           return;
         }
 
         const runButtons = document.querySelectorAll('[data-preset], #btn-run-reconcile');
         runButtons.forEach(button => { button.disabled = true; });
-        setStatus('Running 5-pass deterministic integer-cent matcher and verifying closing balance equation...', 'neutral');
+        setStatus('Running 5-pass integer-cent matcher and verifying closing balance equation...', 'neutral');
         try {
           const extractedSample = statementCsv === extractedSampleCsv &&
             Object.values(boot.ledgers).some(ledger => ledger.csv === ledgerCsv);
@@ -1769,7 +1777,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           });
           const data = await resp.json();
           if (!resp.ok || !data.ok) {
-            appendChat('bot', data.error || 'Co-Pilot could not process that request.');
+            appendChat('bot', data.error || 'Exception Q&A could not process that request.');
             return;
           }
           appendChat('bot', data.reply);
@@ -1779,7 +1787,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             renderReconciliation(data.updatedResult);
           }
         } catch (err) {
-          appendChat('bot', 'Network error talking to Co-Pilot: ' + (err && err.message ? err.message : String(err)));
+          appendChat('bot', 'Network error talking to Exception Q&A: ' + (err && err.message ? err.message : String(err)));
         }
       }
 

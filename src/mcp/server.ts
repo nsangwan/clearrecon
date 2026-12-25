@@ -171,7 +171,7 @@ const wrapperSchemas = Object.fromEntries(wrappers.map(name => [name, {
   description: "Supply an argument object, JSON string, CSV text or row array.",
 }]));
 
-const rowGuidance = `For a comparison send statementLines and ledgerLines, each with up to ${MAX_JSON_ROWS} JSON rows. Include a reference and a nonzero decimal amount, integer amountCents, or net debit/credit per row. CSV needs data below the header. Use isSample only for test data.`;
+const rowGuidance = `For a comparison send statementLines and ledgerLines, each with up to ${MAX_JSON_ROWS} JSON rows. Include a reference and a nonzero decimal amount, integer amountCents, or net debit/credit per row. CSV needs at least 1 data row below the header. Example: ${JSON.stringify(exampleArgs)}. Use isSample only for test data.`;
 
 export const CLEARRECON_MCP_TOOLS = [
   {
