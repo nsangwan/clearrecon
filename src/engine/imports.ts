@@ -49,7 +49,14 @@ function mapExport(rows: string[][]): string[][] {
   const stripe = has("balance_transaction_id", "created_utc", "net", "currency");
   const hungarian = has("könyvelés dátuma", "összeg", "devizanem");
   const bank = header.length === 5 && has("date", "details", "debit", "credit", "balance");
-  if (!spend && !stripe && !hungarian && !bank) return rows;
+  // Check-level registers and invoice allocations have different payment columns.
+  const register = has("check_date", "vendor_name") && (
+    has("check_number", "check_amount", "invoices_paid") ? { ref: "check_number", paid: "check_amount" } :
+    has("check", "amount_paid", "check_status", "invoice_number") ? { ref: "check", paid: "amount_paid" } :
+    has("voucher_number", "amount", "department_name", "contract_number") ? { ref: "voucher_number", paid: "amount" } :
+    undefined
+  );
+  if (!register && !spend && !stripe && !hungarian && !bank) return rows;
 
   if (new Set(header).size !== header.length) throw new ImportError("Remove duplicate export headers. " + importHelp);
   const result = [["Date", "Reference", "Amount", "Currency", "Description", "Supplier"]];
@@ -58,7 +65,22 @@ function mapExport(rows: string[][]): string[][] {
     const get = (name: string) => row[header.indexOf(name)] ?? "";
     if (row.length !== header.length) throw new ImportError(importHelp);
     if ((stripe && !get("currency")) || (hungarian && !get("devizanem"))) throw new ImportError(importHelp);
-    if (spend) {
+    if (register) {
+      const rawDate = get("check_date");
+      const iso = rawDate.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.0+)?)?$/);
+      const us = rawDate.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+      const date = us ? `${us[3]}-${us[1]}-${us[2]}` : iso?.[1];
+      if (header.includes("check_status") && get("check_status").toLowerCase() !== "issued") {
+        throw new ImportError("Filter the register to issued checks before importing.");
+      }
+      if (!date || !get(register.ref) || !get(register.paid)) {
+        throw new ImportError("Check each payment date, check or voucher number and paid amount. " + importHelp);
+      }
+      // Disbursements reduce AP. Negative allocations reverse that movement.
+      const delta = -parseMoneyToCents(get(register.paid));
+      result.push([date, get(register.ref), formatPlainDecimal(delta), get("currency") || "USD",
+        get("invoices_paid") || get("invoice_description") || get("department_name"), get("vendor_name")]);
+    } else if (spend) {
       const date = get("date").match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
       if (!date) throw new ImportError("Check day/month/year in the spending export.");
       result.push([`${date[3]}-${date[2]}-${date[1]}`, get("transaction number"), get("spend") || get("amount"),

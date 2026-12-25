@@ -1,0 +1,7 @@
+{
+  "estates": "https://datacatalog.cookcountyil.gov/resource/4h27-5s9x.csv?%24where=upper%28vendor_name%29+like+%27ESTATE+OF+%25%27+and+check_date+%3C+%272019-01-01%27&%24order=check_number",
+  "home": "https://datacatalog.cookcountyil.gov/resource/4h27-5s9x.csv?vendor_name=KOPICKI+FUNERAL+HOME&%24order=check_number",
+  "ca": "https://data.weho.org/resource/yai6-dpmb.csv?check_date=06-23-2022&check_status=Issued&vendor_code=302024",
+  "negative": "https://example.org/",
+  "chicago": "https://data.cityofchicago.org/resource/s4vu-giwb.csv?check_date=03%2F02%2F2022&%24order=voucher_number&%24limit=15"
+}
