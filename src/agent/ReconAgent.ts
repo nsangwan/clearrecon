@@ -75,7 +75,7 @@ export function deduplicateWorkersAiSseLine(line: string): string {
         : undefined;
     if (!delta || typeof delta !== "object") return line;
     let mutated = false;
-    if (typeof parsed.response === "string" && typeof delta.content === "string") {
+    if (parsed.response !== undefined && parsed.response !== null && typeof delta.content === "string") {
       delete parsed.response;
       mutated = true;
     }

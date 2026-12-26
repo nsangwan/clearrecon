@@ -2265,6 +2265,12 @@ describe("Pillar 3 — Formula-Live XLSX Workpaper, Posting vs Review CSV & Safe
     expect(cleanedText.response).toBeUndefined();
     expect(cleanedText.choices[0].delta.content).toBe("Hello");
 
+    const dualNumeric =
+      'data: {"response":485,"choices":[{"delta":{"content":"485"}}]}';
+    const cleanedNumeric = JSON.parse(deduplicateWorkersAiSseLine(dualNumeric).slice(6));
+    expect(cleanedNumeric.response).toBeUndefined();
+    expect(cleanedNumeric.choices[0].delta.content).toBe("485");
+
     const dualTool =
       'data: {"tool_calls":[{"id":"c1","function":{"name":"propose_approve_variance","arguments":"{}"}}],"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"propose_approve_variance","arguments":"{}"}}]}}]}';
     const cleanedTool = JSON.parse(deduplicateWorkersAiSseLine(dualTool).slice(6));
