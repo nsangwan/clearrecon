@@ -61,20 +61,34 @@ function mapExport(rows: string[][]): string[][] {
   if (new Set(header).size !== header.length) throw new ImportError("Remove duplicate export headers. " + importHelp);
   const result = [["Date", "Reference", "Amount", "Currency", "Description", "Supplier", "Type"]];
   let previous: number | undefined;
+  let rowIndex = 1;
   for (const row of rows.slice(1)) {
+    rowIndex += 1;
     const get = (name: string) => row[header.indexOf(name)] ?? "";
-    if (row.length !== header.length) throw new ImportError(importHelp);
-    if ((stripe && !get("currency")) || (hungarian && !get("devizanem"))) throw new ImportError(importHelp);
+    if (row.length !== header.length) throw new ImportError(`Row ${rowIndex}: expected ${header.length} columns but found ${row.length}. ` + importHelp);
+    if ((stripe && !get("currency")) || (hungarian && !get("devizanem"))) throw new ImportError(`Row ${rowIndex}: missing currency. ` + importHelp);
     if (register) {
-      const rawDate = get("check_date");
+      const rawDate = get("check_date").trim();
       const iso = rawDate.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.0+)?)?$/);
-      const us = rawDate.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
-      const date = us ? `${us[3]}-${us[1]}-${us[2]}` : iso?.[1];
+      const us = rawDate.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+      let date = iso?.[1];
+      if (!date && us) {
+        const mm = Number(us[1]);
+        const dd = Number(us[2]);
+        if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+          date = `${us[3]}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+        }
+      }
       if (header.includes("check_status") && get("check_status").toLowerCase() !== "issued") {
-        throw new ImportError("Filter the register to issued checks before importing.");
+        throw new ImportError(`Row ${rowIndex}: check_status is "${get("check_status")}". Filter the register to issued checks before importing.`);
       }
       if (!date || !get(register.ref) || !get(register.paid)) {
-        throw new ImportError("Check each payment date, check or voucher number and paid amount. " + importHelp);
+        const missing = !date
+          ? `invalid check_date "${rawDate}"`
+          : !get(register.ref)
+            ? `missing ${register.ref}`
+            : `missing ${register.paid}`;
+        throw new ImportError(`Row ${rowIndex}: ${missing}. Check each payment date, check or voucher number and paid amount. ` + importHelp);
       }
       // Disbursements reduce AP. Negative allocations reverse that movement as an explicit payment reversal.
       const delta = -parseMoneyToCents(get(register.paid));

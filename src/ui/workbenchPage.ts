@@ -874,7 +874,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
     <details style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:0.85rem 1rem;"><summary style="cursor:pointer;font-weight:600;font-size:0.88rem;">Optional: Supplier name, currency, cutoff date &amp; ERP format (auto-detected)</summary><section class="meta-strip" style="margin-block-start:0.85rem;" aria-label="Reconciliation context settings">
       <div class="field">
         <label for="vendor-name-input">Supplier name for rule lookup &amp; dispute packet</label>
-        <input id="vendor-name-input" type="text" value="DHL Express Global" placeholder="e.g. DHL Express Global">
+        <input id="vendor-name-input" type="text" value="" placeholder="Auto-detected from statement (e.g. DHL Express Global)">
         <span class="field-hint">Matches saved workspace tolerance rules and labels your shareable vendor packet.</span>
       </div>
       <div class="field">
@@ -1232,6 +1232,21 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       });
       for (const input of [elStmt, elLedger]) input.addEventListener('input', () => { useOwn.hidden = true; });
       if (elCutoff) elCutoff.addEventListener('change', () => { userEditedCutoff = true; });
+      if (elFormat && elFormatBadge) {
+        const formatLabels = {
+          AUTO: 'Auto-detect',
+          XERO: 'Xero',
+          QUICKBOOKS_ONLINE: 'QuickBooks Online',
+          TALLY: 'TallyPrime',
+          ZOHO_BOOKS: 'Zoho Books',
+          NETSUITE: 'NetSuite',
+          GENERIC_CSV: 'Generic CSV',
+        };
+        elFormat.addEventListener('change', () => {
+          const label = formatLabels[elFormat.value] || elFormat.value;
+          elFormatBadge.textContent = 'Format: ' + label;
+        });
+      }
       for (const [pickerId, targetEl] of [['stmt-file-picker', elStmt], ['ledger-file-picker', elLedger]]) {
         const picker = document.getElementById(pickerId);
         if (picker && targetEl) {
@@ -1846,9 +1861,11 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           renderEntitlement(data.entitlement);
           rawDlg.close();
           setStatus(
-            'Extracted ' + ext.lines.length + ' statement line(s) via ' + ext.extractionMethod +
+            'Extracted ' + ext.lines.length + ' statement line(s)' +
+            (ext.vendorName ? ' for ' + ext.vendorName : '') +
+            ' via ' + ext.extractionMethod +
             ' • Balance equation verified: ' + String(ext.balanceEquationVerified) +
-            ' (Closing ' + fmtMoney(ext.computedClosingBalanceCents, ext.currency) + '). Click “Run 5-pass penny-exact reconciliation” to compare against your ledger.',
+            ' (Closing ' + fmtMoney(ext.computedClosingBalanceCents, ext.currency) + '). Click “Reconcile statement & prove closing balance” to compare against your ledger.',
             'ok'
           );
         } catch (err) {

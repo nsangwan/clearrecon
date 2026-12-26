@@ -81,6 +81,24 @@ function inferVendorFromText(rawText: string): string | undefined {
       return m[1].trim();
     }
   }
+  const nonEmptyLines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (nonEmptyLines.length >= 2) {
+    const first = nonEmptyLines[0];
+    const headerContext = nonEmptyLines.slice(1, 4).join(" ");
+    if (
+      first.length >= 3 &&
+      first.length <= 80 &&
+      !/\d/.test(first) &&
+      !/^(?:vendor|supplier|account|customer)?\s*statement\b/i.test(first) &&
+      !/^(?:date|invoice|ref|type|opening|closing|bill\s+to)\b/i.test(first) &&
+      /\b(?:statement|account|bill\s+to|remit\s+to)\b/i.test(headerContext)
+    ) {
+      return first;
+    }
+  }
   return undefined;
 }
 

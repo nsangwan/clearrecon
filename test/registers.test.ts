@@ -23,3 +23,17 @@ it.each([
 it("finds no ledger transactions in unrelated HTML", () => {
   expect(parseLedgerCsv(fixture("negative.txt")).lines).toHaveLength(0);
 });
+
+it("imports West Hollywood check register rows with single-digit M/D/YYYY and MM-DD-YYYY dates", () => {
+  const csv = [
+    '"demand","check","check_date","check_status","vendor_code","vendor_name","invoice_date","invoice_number","invoice_description","category","invoice_amount","discount","retainage","use_tax","amount_paid","po_num","credit_card_vendor_num","credit_card_vendor_name"',
+    '"894","412428","9/16/2021","Issued","302024","AMERICAN FAMILY LIFE INSURANCE","9/1/2021","242038","SEP21/AFLAC ACCT B8206","Payroll Liabilities","-0.38","0","0","0","-0.38",,,',
+    '"899","413966","12/2/2021","Issued","302024","AMERICAN FAMILY LIFE INSURANCE","11/1/2021","26572","NOV21/AFLAC ACCT B8206","Payroll Liabilities","287.81","0","0","0","287.81",,,',
+    '"910","417548","06-23-2022","Issued","302024","AMERICAN FAMILY LIFE INSURANCE","06-01-2022","710737","JUN22/AFLAC ACCT B8206","Payroll Liabilities","8296.44","0","0","0","8296.44",,,',
+  ].join("\n");
+  const parsed = parseLedgerCsv(csv);
+  expect(parsed.lines).toHaveLength(3);
+  expect(parsed.lines[0]).toMatchObject({ date: "2021-09-16", reference: "412428", payableDeltaCents: 38, type: "PAYMENT" });
+  expect(parsed.lines[1]).toMatchObject({ date: "2021-12-02", reference: "413966", payableDeltaCents: -28781, type: "PAYMENT" });
+  expect(parsed.lines[2]).toMatchObject({ date: "2022-06-23", reference: "417548", payableDeltaCents: -829644, type: "PAYMENT" });
+});
