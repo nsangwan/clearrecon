@@ -1,3 +1,6 @@
+import { runInNewContext } from "node:vm";
+import { DEMO_CUTOFF_DATE, DEMO_INR_STATEMENT_CSV, DEMO_LEDGERS } from "../src/engine/demo";
+import { renderWorkbenchHtml } from "../src/ui/workbenchPage";
 import { describe, expect, it, vi } from "vitest";
 import { parseExtractStatementBody } from "../src/engine/inputs";
 import { reconcileStatementVsLedger, type ReconcileInput } from "../src/engine/reconcile";
@@ -42,6 +45,44 @@ async function postRest(
   const json = (await res.json()) as any;
   return { status: res.status, json };
 }
+
+it("renders readable TallyPrime results while retaining REST enum values", async () => {
+  const { json } = await postRest("/api/v1/reconcile", JSON.stringify({
+    statementCsv: DEMO_INR_STATEMENT_CSV,
+    ledgerCsv: DEMO_LEDGERS.tally.csv,
+    currency: "INR",
+    statementCutoffDate: DEMO_CUTOFF_DATE,
+    forceLedgerFormat: DEMO_LEDGERS.tally.format,
+    isDemo: true,
+  }));
+  expect(json.result.unmatched).toContainEqual(expect.objectContaining({ kind: "MISSING_IN_LEDGER" }));
+
+  // Run the shipped inline renderer against the sample response, excluding scripts and telemetry attributes.
+  const html = renderWorkbenchHtml(createMinimalEnv(), "https://clearrecon.pistacks.com");
+  const elements: Record<string, { textContent?: string; innerHTML?: string; setAttribute(): void }> = {};
+  const document = {
+    getElementById: (id: string) => elements[id] ??= { setAttribute() {} },
+    querySelectorAll: () => [],
+    createElement: () => ({ textContent: "", get innerHTML() { return this.textContent; } }),
+  };
+  const labels = html.match(/const resultLabels = [\s\S]*?function resultLabel\(value\) [\s\S]*?\n      }/)![0];
+  const helpers = html.match(/function fmtMoney\([\s\S]*?function esc\([\s\S]*?\n      }/)![0];
+  const render = html.match(/function renderReconciliation\(result\) [\s\S]*?\n      }/)![0];
+  const fallback = runInNewContext([labels, helpers, render, "renderReconciliation(result); resultLabel('FOO_BAR')"].join("\n"), {
+    document, result: json.result, btnDispute: {}, btnExport: {}, showResultUpgrade() {},
+    elFormatBadge: document.getElementById("format"),
+  });
+  expect(fallback).toBe("Foo bar");
+  expect(elements["proof-badge"].textContent).toContain("Source closing not provided");
+  const rows = elements["exceptions-tbody"].innerHTML!;
+  for (const label of ["Duplicate supplier charge", "Unapplied credit note", "Payment in transit"]) {
+    expect(rows).toContain(label);
+  }
+  expect(rows.match(/Missing in ledger/g)).toHaveLength(2);
+  expect(elements["matches-tbody"].innerHTML).toContain("Exact match");
+  expect(Object.values(elements).map(el => el.innerHTML || el.textContent).join(" "))
+    .not.toMatch(/\b[A-Z][A-Z0-9]*(_[A-Z0-9]+)+\b/);
+});
 
 describe("REST /api/v1/reconcile parity with hardened /mcp path", () => {
   const sampleCsv = "Date,Reference,Amount\n2026-03-31,INV-2001,450.00";

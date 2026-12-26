@@ -1,3 +1,4 @@
+import type { DiscrepancyKind, LedgerSourceFormat, MatchPass, SourceVerificationStatus, UnmatchedKind } from "../engine/types";
 import { internalQueryMarkers } from "../opsTelemetry";
 import { retentionNotice } from "./retention";
 import { renderResultUpgrade, resultUpgradeScript } from "./resultUpgrade";
@@ -11,6 +12,41 @@ import {
   DEMO_STATEMENT_CSV,
   DEMO_VENDOR_NAME,
 } from "../engine/demo";
+
+const resultLabels = {
+  VERIFIED: "Source closing verified",
+  MISMATCH: "Source closing does not match",
+  NO_SOURCE_CLOSING: "Source closing not provided",
+  INCOMPLETE: "Source data incomplete",
+  EDITED_AFTER_EXTRACTION: "Edited after extraction",
+  USER_ASSERTED: "Source closing entered by user",
+  MISSING_IN_LEDGER: "Missing in ledger",
+  UNAPPLIED_CREDIT_NOTE: "Unapplied credit note",
+  PAYMENT_IN_TRANSIT: "Payment in transit",
+  POST_CUTOFF_PAYMENT: "Payment after cutoff",
+  PAYMENT_REVERSAL: "Payment reversal",
+  DUPLICATE_SUPPLIER_CHARGE: "Duplicate supplier charge",
+  UNRECORDED_STATEMENT_PAYMENT: "Statement payment missing in ledger",
+  LEDGER_ONLY_INVOICE: "Invoice only in ledger",
+  LEDGER_ONLY_CREDIT: "Credit only in ledger",
+  PASS_0_MANUAL: "Manual match",
+  PASS_1_EXACT: "Exact match",
+  PASS_2_REF_DISCREPANCY: "Reference match with amount difference",
+  PASS_3_FUZZY_REF_DATE: "Similar reference and date",
+  PASS_4_SUBSET_SUM_SPLIT: "Grouped match",
+  NONE: "No difference",
+  SHORT_PAID_BANK_FEE: "Bank fee deduction",
+  FX_RATE_VARIANCE: "Exchange rate difference",
+  TAX_ROUNDING_DIFF: "Tax rounding difference",
+  PARTIAL_PAYMENT: "Partial payment",
+  AUTO: "Auto-detect",
+  XERO: "Xero",
+  QUICKBOOKS_ONLINE: "QuickBooks Online",
+  TALLY: "TallyPrime",
+  ZOHO_BOOKS: "Zoho Books",
+  NETSUITE: "NetSuite",
+  GENERIC_CSV: "Generic CSV",
+} satisfies Record<SourceVerificationStatus | UnmatchedKind | MatchPass | DiscrepancyKind | LedgerSourceFormat | "AUTO", string>;
 
 function escapeHtmlJson(obj: unknown): string {
   return JSON.stringify(obj).replace(/</g, "\\u003c");
@@ -1233,18 +1269,16 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       });
       for (const input of [elStmt, elLedger]) input.addEventListener('input', () => { useOwn.hidden = true; });
       if (elCutoff) elCutoff.addEventListener('change', () => { userEditedCutoff = true; });
+      const resultLabels = ${escapeHtmlJson(resultLabels)};
+      function resultLabel(value) {
+        if (Object.hasOwn(resultLabels, value)) return resultLabels[value];
+        const words = String(value ?? '').replaceAll('_', ' ').toLowerCase();
+        return words.charAt(0).toUpperCase() + words.slice(1);
+      }
+
       if (elFormat && elFormatBadge) {
-        const formatLabels = {
-          AUTO: 'Auto-detect',
-          XERO: 'Xero',
-          QUICKBOOKS_ONLINE: 'QuickBooks Online',
-          TALLY: 'TallyPrime',
-          ZOHO_BOOKS: 'Zoho Books',
-          NETSUITE: 'NetSuite',
-          GENERIC_CSV: 'Generic CSV',
-        };
         elFormat.addEventListener('change', () => {
-          const label = formatLabels[elFormat.value] || elFormat.value;
+          const label = resultLabel(elFormat.value);
           elFormatBadge.textContent = 'Format: ' + label;
         });
       }
@@ -1575,7 +1609,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         showResultUpgrade(result);
         btnDispute.disabled = false;
         btnExport.disabled = false;
-        elFormatBadge.textContent = 'Detected format: ' + result.detectedLedgerFormat;
+        elFormatBadge.textContent = 'Detected format: ' + resultLabel(result.detectedLedgerFormat);
 
         const bp = result.balanceProof;
         const ccy = result.currency;
@@ -1590,7 +1624,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         }
         const proofBadge = document.getElementById('proof-badge');
         const srcStatus = result.sourceVerification?.status || 'NO_SOURCE_CLOSING';
-        const signOffLabel = result.summary?.readyForSignOff ? 'READY FOR SIGN-OFF' : ('SOURCE: ' + srcStatus);
+        const signOffLabel = result.summary?.readyForSignOff ? 'READY FOR SIGN-OFF' : resultLabel(srcStatus);
         proofBadge.textContent = bp.isPennyExact
           ? 'MATH TIE-OUT: ' + fmtMoney(bp.unexplainedDiffCents, ccy) + ' UNEXPLAINED · ' + signOffLabel
           : 'CHECK VARIANCE: ' + fmtMoney(bp.unexplainedDiffCents, ccy);
@@ -1650,7 +1684,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             const signPrefix = u.gapContributionCents >= 0 ? '+' : '';
             return '<tr>' +
               '<th scope="row">' + esc(u.line.reference) + '</th>' +
-              '<td><span class="tag ' + tagClass + '">' + esc(u.kind) + '</span>' + cutoffBadge + '</td>' +
+              '<td><span class="tag ' + tagClass + '">' + esc(resultLabel(u.kind)) + '</span>' + cutoffBadge + '</td>' +
               '<td>' + esc(u.line.date) + ' • ' + esc(u.side) + '</td>' +
               '<td class="num">' + esc(fmtMoney(u.line.amountCents, ccy)) + '</td>' +
               '<td class="num">' + esc(signPrefix + fmtMoney(u.gapContributionCents, ccy)) + '</td>' +
@@ -1673,7 +1707,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             const sRefs = m.statementLines.map((s) => s.reference).join(', ') || '—';
             const lRefs = m.ledgerLines.map((l) => l.reference).join(', ') || '—';
             const tagCls = m.varianceCents === 0 ? 'tag-emerald' : (m.autoResolvedByRule ? 'tag-blue' : 'tag-amber');
-            const statusText = m.discrepancyKind === 'NONE' ? m.pass : (m.pass + ' • ' + m.discrepancyKind);
+            const statusText = resultLabel(m.pass) + (m.discrepancyKind === 'NONE' ? '' : ' • ' + resultLabel(m.discrepancyKind));
             const ruleTag = m.autoResolvedByRule
               ? ' <span class="tag tag-emerald">AUTO → ' + esc(m.autoResolvedByRule.account) + '</span>'
               : '';
@@ -1684,7 +1718,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
               '<td class="num">' + esc(fmtMoney(m.statementNetCents, ccy)) + '</td>' +
               '<td class="num">' + esc(fmtMoney(m.ledgerNetCents, ccy)) + '</td>' +
               '<td class="num">' + esc(fmtMoney(m.varianceCents, ccy)) + '</td>' +
-              '<td>' + esc(m.explanation) + '</td>' +
+              '<td>' + esc(m.explanation.replace(/^FUZZY_REF_MATCH: /, '')) + '</td>' +
             '</tr>';
           }).join('');
         }
