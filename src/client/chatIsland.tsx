@@ -467,8 +467,10 @@ function ReconChatApp({ ctx }: { ctx: ReconSummaryContext }) {
                       ? String(partAny.toolName || "tool")
                       : partType.replace(/^tool-/, "");
                   const state = String(partAny.state || "running");
-                  const done = state === "output-available" || state === "result";
+                  const isError = state === "output-error" || state === "error";
                   const output = partAny.output as Record<string, unknown> | undefined;
+                  const outputFailed = output && output.ok === false;
+                  const done = state === "output-available" || state === "result";
                   const pendingAction =
                     output &&
                     output.status === "PENDING_HUMAN_CONFIRMATION" &&
@@ -487,16 +489,21 @@ function ReconChatApp({ ctx }: { ctx: ReconSummaryContext }) {
                           gap: "0.45rem",
                           padding: "0.3rem 0.65rem",
                           borderRadius: "6px",
-                          background: done ? "#e7f6ec" : "#eef2f6",
-                          border: done ? "1px solid #a7dcb9" : "1px solid #cbd5e1",
+                          background: isError || outputFailed ? "#fdecec" : done ? "#e7f6ec" : "#eef2f6",
+                          border: isError || outputFailed ? "1px solid #f1b7b7" : done ? "1px solid #a7dcb9" : "1px solid #cbd5e1",
                           fontSize: "0.76rem",
                           fontFamily: "var(--mono)",
-                          color: done ? "#0f5327" : "#141920",
+                          color: isError || outputFailed ? "#9b1c1c" : done ? "#0f5327" : "#141920",
                         }}
                       >
-                        <span>{done ? "✓" : "⋯"}</span>
+                        <span>{isError || outputFailed ? "!" : done ? "✓" : "⋯"}</span>
                         <span>{TOOL_LABELS[toolName] || toolName}</span>
                       </div>
+                      {outputFailed && typeof output.error === "string" && (
+                        <div style={{ fontSize: "0.76rem", color: "#9b1c1c", marginTop: "0.25rem" }}>
+                          {output.error}
+                        </div>
+                      )}
                       {pendingAction && !dismissedActions.has(pendingAction.actionId) && (
                         <PendingActionCard
                           action={pendingAction}
