@@ -1403,21 +1403,17 @@ const router = {
           );
         }
 
-        if (
-          !rpcRes.result.balanceProof.isPennyExact ||
-          (!isBuiltInDemo && (rpcRes.result.unmatched.length > 0 || warnings.length > 0))
-        ) {
-          const firstRule = !rpcRes.result.balanceProof.isPennyExact
-            ? "BALANCE_PROOF_DRIFT"
-            : rpcRes.result.unmatched[0]?.kind || "CSV_PARSE_WARNING";
+        // Unmatched rows can fully explain a closing gap without a verifier failure.
+        const { balanceProof, unmatched } = rpcRes.result;
+        if (!balanceProof.isPennyExact || (!isBuiltInDemo && warnings.length > 0)) {
           emitOps(ctx, request, {
             app: OPS_APP,
             kind: "friction",
             route: pathname,
             category: "verifier_fail",
-            rule: firstRule,
+            rule: balanceProof.isPennyExact ? "CSV_PARSE_WARNING" : "BALANCE_PROOF_DRIFT",
             message: sanitizeOpsMessage(
-              `${rpcRes.result.unmatched.length} unmatched item(s), ${warnings.length} parse warning(s), isPennyExact=${rpcRes.result.balanceProof.isPennyExact}`
+              `${unmatched.length} unmatched item(s), ${warnings.length} parse warning(s), isPennyExact=${balanceProof.isPennyExact}`
             ),
           });
         }
@@ -1430,6 +1426,12 @@ const router = {
           sessionId: rpcRes.sessionId,
           revision: rpcRes.revision,
           result: rpcRes.result,
+          repairHint: unmatched.length ? {
+            rule: unmatched[0].kind,
+            recommendedAction: "Review result.unmatched and result.warnings. Compare the same supplier and cutoff period, check invoice or check references, dates and debit/credit signs against the originals, then rerun with any corrected rows. Confirm missing invoices before posting.",
+            nextStep: "For one period and an ERP CSV export, choose the $19 One-Time Pack. For business billing, request a Wise B2B invoice.",
+            ...proUpgrade(env),
+          } : undefined,
           entitlement: rpcRes.entitlement,
           vendorRules: rpcRes.vendorRules,
         });

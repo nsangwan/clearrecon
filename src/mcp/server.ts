@@ -339,7 +339,7 @@ function runDeterministicReconcileFromArgs(args: Record<string, unknown>) {
     vendorRule,
   });
 
-  return { ok: true, result, vendorName, statementLines, ledgerLines } as const;
+  return { ok: true, result, vendorName, statementLines, ledgerLines, parseWarningCount: inputs.warnings.length } as const;
 }
 
 function invalidToolInput(
@@ -767,11 +767,11 @@ export async function handleClearReconMcpPost(
         const result = outcome.result;
         output = summary ? buildDiscrepancySummary(result, format, canExportCsv, demo) : result;
         if (live) capture?.({ name: toolName, arguments: args }, output, result.warnings);
-        if (!summary && (!result.balanceProof.isPennyExact || result.unmatched.length)) {
+        if (!summary && (!result.balanceProof.isPennyExact || outcome.parseWarningCount > 0)) {
           live?.({
             app: OPS_APP, kind: "friction", route: "/mcp", category: "verifier_fail",
-            rule: !result.balanceProof.isPennyExact ? "BALANCE_PROOF_DRIFT" : result.unmatched[0].kind,
-            message: sanitizeOpsMessage(`${result.unmatched.length} unmatched item(s), isPennyExact=${result.balanceProof.isPennyExact}`),
+            rule: result.balanceProof.isPennyExact ? "CSV_PARSE_WARNING" : "BALANCE_PROOF_DRIFT",
+            message: sanitizeOpsMessage(`${result.unmatched.length} unmatched item(s), ${outcome.parseWarningCount} parse warning(s), isPennyExact=${result.balanceProof.isPennyExact}`),
           });
         }
       }

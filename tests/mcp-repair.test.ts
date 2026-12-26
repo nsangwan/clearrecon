@@ -21,6 +21,24 @@ describe("MCP input repair", () => {
   const fields = ["statementCsv | statementRawText | statementLines", "ledgerCsv | ledgerLines"];
 
   const rows = [{ reference: "INV-1", amountCents: 7319 }];
+  it("counts a successful MCP run with missing invoices without verifier friction", async () => {
+    const { body, events, stages } = await call(reconcile, { statementLines: rows, ledgerLines: [] });
+    expect(body.result.structuredContent.unmatched[0].kind).toBe("MISSING_IN_LEDGER");
+    expect(stages).toContain("mcp_call");
+    expect(events.filter(event => event.kind === "friction")).toEqual([]);
+  });
+
+  it("reports the CSV warning when a balanced MCP run also has missing invoices", async () => {
+    const { body, events } = await call(reconcile, {
+      statementLines: rows,
+      ledgerCsv: "Date,Reference,Amount\n2026-02-30,INVALID,1.00",
+    });
+    expect(body.result.structuredContent.unmatched[0].kind).toBe("MISSING_IN_LEDGER");
+    expect(events.filter(event => event.kind === "friction")).toMatchObject([
+      { rule: "CSV_PARSE_WARNING", message: expect.stringContaining("1 parse warning(s), isPennyExact=true") },
+    ]);
+  });
+
   it.each([
     { rows: [], transactions: rows, ledger: rows },
     { statementLines: "[]", transactions: { statement: rows, ledger: rows } },

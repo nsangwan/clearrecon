@@ -1445,3 +1445,50 @@ describe("real run capture", () => {
     });
   });
 });
+
+describe("reconciliation findings and verifier events", () => {
+  it.each([false, true])("keeps 27 missing invoices visible (CSV warning %s)", async warning => {
+    const { env, ctx } = createMockWorkerEnv();
+    const pending: Promise<unknown>[] = [];
+    ctx.waitUntil = promise => { pending.push(promise); };
+    const events: any[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (url === "https://ops.pistacks.com/v1/ingest") events.push(JSON.parse(String(init?.body)));
+      return new Response();
+    });
+    try {
+      const response = await worker.fetch(new Request("https://clearrecon.pistacks.com/api/v1/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-ops-telemetry-test": "1" },
+        body: JSON.stringify({
+          vendorName: "Test Supplier",
+          statementLines: [
+            { reference: "PAIRED", amount: "5.00" },
+            ...Array.from({ length: 27 }, (_, i) => ({ reference: "BILL-" + i, amount: "10.00" })),
+          ],
+          ledgerCsv: "Date,Reference,Amount\n2026-11-01,PAIRED,5.00" +
+            (warning ? "\n2026-02-30,INVALID,1.00" : ""),
+        }),
+      }), env, ctx);
+      await Promise.all(pending);
+      expect(response.status).toBe(200);
+      const { result, repairHint } = await response.json() as any;
+      expect(result.matches).toHaveLength(1);
+      expect(result.unmatched.filter((row: any) => row.kind === "MISSING_IN_LEDGER")).toHaveLength(27);
+      expect(result.balanceProof).toMatchObject({ isPennyExact: true, unexplainedDiffCents: 0, missingInvoicesCents: 27000 });
+      if (!warning) expect(result.balanceProof.targetGapCents).toBe(27000);
+      expect(repairHint).toMatchObject({
+        rule: "MISSING_IN_LEDGER",
+        recommendedAction: expect.stringContaining("result.unmatched"),
+        nextStep: expect.stringContaining("$19 One-Time Pack"),
+        checkoutUrl: "https://clearrecon.pistacks.com/checkout/pack19",
+        wiseB2bInvoiceUrl: "https://clearrecon.pistacks.com/pricing#upgrade-pro",
+        wiseB2bInvoiceEndpoint: "https://clearrecon.pistacks.com/api/v1/lead",
+      });
+      expect(events.some(e => e.stage === "own_data_success")).toBe(true);
+      expect(events.filter(e => e.kind === "friction").map(e => e.rule)).toEqual(warning ? ["CSV_PARSE_WARNING"] : []);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
