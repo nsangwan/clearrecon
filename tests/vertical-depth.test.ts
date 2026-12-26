@@ -2256,4 +2256,23 @@ describe("Pillar 3 — Formula-Live XLSX Workpaper, Posting vs Review CSV & Safe
     expect(draft.plainText).toContain("INV-00914");
     expect(draft.plainText).toContain("https://clearrecon.pistacks.com/dispute/cr_abc123");
   });
+
+  it("deduplicates dual-format Workers AI SSE chunks (workers-ai-provider@4.0.1 bug)", async () => {
+    const { deduplicateWorkersAiSseLine } = await import("../src/agent/ReconAgent");
+    const dualText =
+      'data: {"response":"Hello","choices":[{"delta":{"content":"Hello"}}]}';
+    const cleanedText = JSON.parse(deduplicateWorkersAiSseLine(dualText).slice(6));
+    expect(cleanedText.response).toBeUndefined();
+    expect(cleanedText.choices[0].delta.content).toBe("Hello");
+
+    const dualTool =
+      'data: {"tool_calls":[{"id":"c1","function":{"name":"propose_approve_variance","arguments":"{}"}}],"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"propose_approve_variance","arguments":"{}"}}]}}]}';
+    const cleanedTool = JSON.parse(deduplicateWorkersAiSseLine(dualTool).slice(6));
+    expect(cleanedTool.tool_calls).toBeUndefined();
+    expect(cleanedTool.choices[0].delta.tool_calls).toHaveLength(1);
+
+    const nativeOnly = 'data: {"response":"OnlyNative"}';
+    expect(deduplicateWorkersAiSseLine(nativeOnly)).toBe(nativeOnly);
+    expect(deduplicateWorkersAiSseLine("data: [DONE]")).toBe("data: [DONE]");
+  });
 });

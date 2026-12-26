@@ -54,6 +54,71 @@ function deterministicStreamResponse(text: string): Response {
 }
 
 const AGENT_UTF8_ENCODER = new TextEncoder();
+
+/**
+ * Workaround for workers-ai-provider@4.0.1 dual-format SSE duplication bug:
+ * Workers AI models like @cf/meta/llama-3.3-70b-instruct-fp8-fast emit both
+ * native (`response`/`tool_calls`) and OpenAI-compat (`choices[0].delta`) fields
+ * in the same SSE JSON payload, and workers-ai-provider@4.0.1 processes both
+ * sequentially (doubling every text-delta and corrupting streamed tool_calls JSON).
+ */
+export function deduplicateWorkersAiSseLine(line: string): string {
+  if (!line.startsWith("data:")) return line;
+  const payload = line.slice(5).trim();
+  if (!payload || payload === "[DONE]" || !payload.startsWith("{")) return line;
+  try {
+    const parsed = JSON.parse(payload) as Record<string, unknown>;
+    const choices = Array.isArray(parsed.choices) ? parsed.choices : null;
+    const delta =
+      choices && choices[0] && typeof choices[0] === "object"
+        ? (choices[0] as { delta?: Record<string, unknown> }).delta
+        : undefined;
+    if (!delta || typeof delta !== "object") return line;
+    let mutated = false;
+    if (typeof parsed.response === "string" && typeof delta.content === "string") {
+      delete parsed.response;
+      mutated = true;
+    }
+    if (Array.isArray(parsed.tool_calls) && Array.isArray(delta.tool_calls)) {
+      delete parsed.tool_calls;
+      mutated = true;
+    }
+    return mutated ? `data: ${JSON.stringify(parsed)}` : line;
+  } catch {
+    return line;
+  }
+}
+
+function createDeduplicatedWorkersAiBinding(ai: Ai): Ai {
+  return {
+    run: async (model: Parameters<Ai["run"]>[0], inputs: Parameters<Ai["run"]>[1], options?: Parameters<Ai["run"]>[2]) => {
+      const out = await ai.run(model, inputs, options);
+      if (!(out instanceof ReadableStream)) return out;
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      let buffer = "";
+      const transform = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          buffer += decoder.decode(chunk, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          if (lines.length > 0) {
+            const rewritten = lines.map((l) => deduplicateWorkersAiSseLine(l.replace(/\r$/, ""))).join("\n") + "\n";
+            controller.enqueue(encoder.encode(rewritten));
+          }
+        },
+        flush(controller) {
+          buffer += decoder.decode();
+          if (buffer.length > 0) {
+            const rewritten = deduplicateWorkersAiSseLine(buffer.replace(/\r$/, ""));
+            controller.enqueue(encoder.encode(rewritten));
+          }
+        },
+      });
+      return out.pipeThrough(transform);
+    },
+  } as Ai;
+}
 function agentUtf8Bytes(text: string): number {
   return AGENT_UTF8_ENCODER.encode(text).length;
 }
@@ -599,7 +664,7 @@ Summary:
 ${deterministicBrief}`;
 
     try {
-      const workersai = createWorkersAI({ binding: this.env.AI });
+      const workersai = createWorkersAI({ binding: createDeduplicatedWorkersAiBinding(this.env.AI) });
       const model = workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast" as never);
       // Bound total serialized history to <= AGENT_MAX_HISTORY_BYTES UTF-8 bytes across at most 4 recent text-only turns.
       let remainingBytes = AGENT_MAX_HISTORY_BYTES;
