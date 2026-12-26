@@ -218,7 +218,7 @@ export function buildMcpTools(upgrade: ReturnType<typeof mcpUpgrade>) {
     `Free demos and ${upgrade.freeLimit} ${upgrade.freeLimitUnit}.`,
     `${upgrade.pack19Plan}: ${upgrade.pack19CheckoutUrl} (${upgrade.pack19Deliverables}).`,
     `Alternatively, ${upgrade.proPlan} checkout ${upgrade.proCheckoutUrl}`,
-    `Wise B2B invoice requests via POST ${upgrade.wiseB2bInvoiceEndpoint} (Team $${invoicePlans.teamMonthlyUsd}/mo, Enterprise ${invoicePlans.enterprise}).`,
+    `Wise B2B invoice requests via POST ${upgrade.wiseB2bInvoiceEndpoint} with JSON fields email, company and optional plan (pro by default, team or enterprise) and currency (USD, EUR, GBP or CAD). Team $${invoicePlans.teamMonthlyUsd}/mo, Enterprise ${invoicePlans.enterprise}.`,
     `Pricing ${upgrade.wiseB2bInvoiceUrl}`,
     upgrade.access,
     upgrade.recovery,
@@ -585,7 +585,22 @@ export async function handleClearReconMcpPost(
   }
 
   const _meta = { upgrade: mcpUpgrade(env) };
+  const validParams = typeof payload.params === "object" && payload.params !== null && !Array.isArray(payload.params);
+  const params = validParams ? payload.params as Record<string, unknown> : {};
+  // Notifications and malformed envelopes must never count as calls.
+  const validRequest = (typeof rpcId === "string" || Number.isInteger(rpcId)) &&
+    (payload.params === undefined || validParams);
+  const probe = typeof rpcId === "string" && /(?:^|[-_:])(synthetic|smoke|probe|healthcheck)(?:$|[-_:])/i.test(rpcId);
+  const emit = !validRequest || synthetic(request) || probe ? undefined : onOpsEvent;
+  function reportCall(toolName: string) {
+    emit?.({
+      app: OPS_APP, kind: "funnel", stage: "mcp_call", route: "/mcp", context: toolName,
+      toolName, clientInfo: { name: mcpClient(request, params) },
+    });
+  }
+
   if (method === "initialize") {
+    reportCall(method);
     return {
       status: 200,
       body: {
@@ -613,13 +628,21 @@ export async function handleClearReconMcpPost(
   }
 
   if (method === "ping") {
+    reportCall(method);
     return {
       status: 200,
       body: { jsonrpc: "2.0", id: rpcId, result: {} },
     };
   }
 
+  if (method === "resources/list" || method === "prompts/list") {
+    reportCall(method);
+    const result = method === "resources/list" ? { resources: [] } : { prompts: [] };
+    return { status: 200, body: { jsonrpc: "2.0", id: rpcId, result } };
+  }
+
   if (method === "tools/list") {
+    reportCall(method);
     return {
       status: 200,
       body: {
@@ -634,10 +657,6 @@ export async function handleClearReconMcpPost(
   }
 
   if (method === "tools/call") {
-    const params =
-      typeof payload.params === "object" && payload.params !== null
-        ? (payload.params as Record<string, unknown>)
-        : {};
     const toolName = typeof params.name === "string" ? params.name : "";
     if (!toolName) return invalidToolInput(rpcId, "reconcile_vendor_statement", "MCP_PARSE_INVALID_LINES", env);
     let rawArgs: Record<string, unknown> = {};
@@ -682,8 +701,6 @@ export async function handleClearReconMcpPost(
       let output;
       let entitlement;
       let sample = isSampleInput(args) || args.isDemo === true || request.headers.get("X-PiStack-Sample") === "1";
-      const probe = typeof rpcId === "string" && /(?:^|[-_:])(synthetic|smoke|probe|healthcheck)(?:$|[-_:])/i.test(rpcId);
-      const emit = synthetic(request) || probe ? undefined : onOpsEvent;
       let live = sample ? undefined : emit;
       const fromResult = supplied && typeof supplied === "object" && "balanceProof" in supplied;
       if (fromResult) {
@@ -733,10 +750,7 @@ export async function handleClearReconMcpPost(
           });
         }
       }
-      live?.({
-        app: OPS_APP, kind: "funnel", stage: "mcp_call", route: "/mcp", context: toolName,
-        toolName, clientInfo: { name: mcpClient(request, params) },
-      });
+      if (live) reportCall(toolName);
       if (emit && !fromResult) emitRun(emit, request, "/mcp", sample, true);
       const structuredContent = { ...output, proUpgrade: proUpgrade(env) };
       return {

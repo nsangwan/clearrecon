@@ -298,7 +298,8 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
     };
     const ua = event.kind === "funnel" && event.stage === "checkout_paid"
       ? "ClearRecon-Billing/1.0" : request?.headers.get("user-agent");
-    if (event.kind === "funnel" && event.stage === "mcp_call") {
+    // MCP run and friction events also originate from the Worker.
+    if (event.route === "/mcp") {
       headers["User-Agent"] = "ClearRecon-MCP/1.0";
     } else if (ua) headers["User-Agent"] = ua;
     // Workspace, dispute and receipt URLs must never reach Ops.

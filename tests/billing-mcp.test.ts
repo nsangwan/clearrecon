@@ -175,7 +175,7 @@ it("publishes the same Pro terms and recovery instructions for both MCP tools", 
   }
 });
 
-it("keeps discovery and malformed inputs out of storage and telemetry and returns upgrade links", async () => {
+it("reports discovery without storage and skips malformed inputs", async () => {
   const { rpc, objects } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
   const headers = { "x-ops-telemetry-test": "1", ...auth };
@@ -183,6 +183,8 @@ it("keeps discovery and malformed inputs out of storage and telemetry and return
   for (const method of ["initialize", "tools/list"]) {
     expect((await rpc({}, headers, reconcile, method)).result._meta.upgrade).toMatchObject(upgrade);
   }
+  expect(spy).toHaveBeenCalledTimes(2);
+  spy.mockClear();
   for (const args of [{}, { statementCsv: "Date,Reference,Amount" }, { ledgerLines: [{ amount: 0 }] }, "{"]) {
     expect((await rpc(args, headers)).error).toMatchObject({ code: -32602, data: { _meta: { upgrade }, repairHint: { checkoutUrl: origin + "/checkout/pack19" } } });
   }
@@ -554,12 +556,55 @@ it("defaults checkout aliases and public offers to the one-time pack", async () 
       expect(text).not.toMatch(/<details[^>]*class="price-feedback"[^>]*\bopen\b/);
     }
   }
+  for (const input of ["{", ...[reconcile, summary].map(name => ({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} },
+  }))]) {
+    const { error } = await (await send("/mcp", input)).json() as any;
+    const hint = error.data.repairHint;
+    expect(hint).toMatchObject({
+      checkoutUrl: pack, proCheckoutUrl: pro, wiseB2bInvoiceEndpoint: origin + "/api/v1/lead",
+      wiseB2bInvoiceUrl: origin + "/pricing#upgrade-pro",
+    });
+    const text = JSON.stringify(hint);
+    expect(text).not.toMatch(banned);
+    expect(text.indexOf(pack)).toBeLessThan(text.indexOf(pro));
+  }
   const list = (await rpc({}, {}, reconcile, "tools/list")).result;
   for (const { description } of list.tools) {
     expect(description).not.toMatch(banned);
     expect(description).toContain(pro);
     expect(description.indexOf(pack)).toBeLessThan(description.indexOf(pro));
   }
+});
+
+it("labels discovery once per request and excludes notifications, probes and invalid calls", async () => {
+  const { send } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const headers = { "x-ops-telemetry-test": "1", "user-agent": "curl/8.0" };
+  const rpc = { jsonrpc: "2.0", id: 0, method: "tools/list" };
+  for (const method of ["initialize", "tools/list", "resources/list", "prompts/list", "ping"]) {
+    const name = method === "ping" ? "private@example.com" : "codex-mcp-client";
+    const response = await send("/mcp", { ...rpc, method, params: { clientInfo: { name } } }, headers);
+    const body = await response.json() as any;
+    expect(body.result).toBeDefined();
+    if (method === "resources/list") expect(body.result.resources).toEqual([]);
+    if (method === "prompts/list") expect(body.result.prompts).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const init = spy.mock.calls[0][1];
+    expect(new Headers(init?.headers).get("user-agent")).toBe("ClearRecon-MCP/1.0");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      stage: "mcp_call", toolName: method, clientInfo: { name: method === "ping" ? "unknown" : name },
+    });
+    spy.mockClear();
+  }
+  for (const request of ["{", { ...rpc, jsonrpc: "1.0" }, { ...rpc, id: false }, { ...rpc, id: 1.5 }, { ...rpc, params: [] },
+    { ...rpc, id: undefined }, { ...rpc, id: null }, { ...rpc, id: "probe-1" },
+    { ...rpc, method: "notifications/initialized" }, { ...rpc, method: "private" },
+    { ...rpc, method: "tools/call", params: { name: "private" } },
+    { ...rpc, method: "tools/call", id: undefined, params: { name: reconcile, arguments: rows("A") } },
+  ]) await send("/mcp", request, headers);
+  await send("/mcp", rpc, { ...headers, "X-PiStack-Internal": "1" });
+  expect(spy).not.toHaveBeenCalled();
 });
 
 it("attributes successful MCP calls to exact tools and only allowlisted client families", async () => {
@@ -577,6 +622,10 @@ it("attributes successful MCP calls to exact tools and only allowlisted client f
       { "x-ops-telemetry-test": "1", "user-agent": agent });
     const calls = spy.mock.calls.filter(([url, init]) => url === "https://ops.pistacks.com/v1/ingest" && JSON.parse(String(init?.body)).stage === "mcp_call");
     expect(calls).toHaveLength(1);
+    for (const [url, init] of spy.mock.calls) {
+      if (url === "https://ops.pistacks.com/v1/ingest")
+        expect(new Headers(init?.headers).get("user-agent")).toBe("ClearRecon-MCP/1.0");
+    }
     expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ toolName: name, clientInfo: { name: expected } });
     expect(JSON.stringify(calls)).not.toContain("private@example.com");
   }
