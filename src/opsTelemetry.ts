@@ -44,7 +44,7 @@ export type OpsEventPayload =
   | {
       app: string;
       kind: "funnel";
-      stage: "pageview" | "sample_run" | "real_run" | "own_data_success" | "mcp_call" | "upgrade_click" | "lead_intent" | "export" | "checkout_paid";
+      stage: "pageview" | "sample_run" | "real_run" | "own_data_success" | "mcp_call" | "upgrade_click" | "lead_intent" | "export";
       route: string;
       context?: string;
       ipHash?: string;
@@ -270,21 +270,48 @@ export function shouldSkipOpsFetch(request?: Request): boolean {
   return false;
 }
 
-// Signed Polar receipts are server events. Never forward client headers or apply traffic filters.
-export async function sendPolarPaid(orderKey: string): Promise<number> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(OPS_APP + ":polar:" + orderKey));
-  const idempotencyKey = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+function excludedPaymentSource(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const fields = value as Record<string, unknown>;
+  for (const [name, flag] of Object.entries(fields)) {
+    const key = name.replaceAll("_", "").toLowerCase();
+    if (/^(is)?(sandbox|test|synthetic|internal|refunded|cancelled|canceled)$/.test(key) &&
+        flag !== false && flag !== 0 && flag !== "false" && flag !== "0") return true;
+    if (["live", "livemode", "islive", "paid"].includes(key) &&
+        flag !== true && flag !== 1 && flag !== "true" && flag !== "1") return true;
+    if (["refundedat", "canceledat", "cancelledat"].includes(key) && flag != null) return true;
+    if (key === "refundedamount" && flag != null && flag !== 0) return true;
+    if (key === "status" && typeof flag === "string" && /refund|cancel/i.test(flag)) return true;
+  }
+  return [fields.source, fields.environment, fields.mode].some(value =>
+    typeof value === "string" && /(?:^|[^a-z0-9])(sandbox|test|testing|qa|synthetic|internal|smoke|mock|staging|local|dev|development|preview)(?:$|[^a-z0-9])/i.test(value));
+}
+
+export function polarPaymentEvidence(request: Request, payload: Record<string, unknown>, data: Record<string, unknown>) {
+  if (synthetic(request) || !["clearrecon.pistacks.com", "clearrecon.preps.in"].includes(new URL(request.url).hostname)) return;
+  if ((payload.type ?? payload.event_type) !== "order.paid" || data.paid !== true ||
+      (data.status != null && data.status !== "paid") ||
+      [payload, payload.metadata, data, data.metadata, data.subscription].some(excludedPaymentSource)) return;
+  const orderId = data.id ?? data.order_id;
+  const cents = data.total_amount;
+  if (typeof orderId !== "string" || !orderId.trim() ||
+      (data.order_id != null && data.order_id !== orderId) ||
+      typeof cents !== "number" || !Number.isSafeInteger(cents) || cents <= 0) return;
+  return { orderId: orderId.trim(), totalAmountCents: cents };
+}
+
+export async function sendPolarPaid(orderDigest: string, totalAmountCents: number): Promise<number> {
   const response = await fetch("https://ops.pistacks.com/v1/event", {
     method: "POST",
     redirect: "manual",
     signal: AbortSignal.timeout(5000),
     headers: {
       "Content-Type": "application/json", "User-Agent": "ClearRecon-Billing/1.0",
-      "Idempotency-Key": idempotencyKey,
+      "Idempotency-Key": orderDigest,
     },
     body: JSON.stringify({
       app: OPS_APP, kind: "funnel", stage: "checkout_paid", route: "/api/webhooks/polar",
-      context: "polar:order.paid", isBot: false,
+      context: "polar:order.paid", isBot: false, order_id: orderDigest, totalAmountCents,
     }),
   });
   return response.status;
@@ -296,8 +323,7 @@ export async function reportOps(event: OpsEventPayload, request?: Request): Prom
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    const ua = event.kind === "funnel" && event.stage === "checkout_paid"
-      ? "ClearRecon-Billing/1.0" : request?.headers.get("user-agent");
+    const ua = request?.headers.get("user-agent");
     // MCP run and friction events also originate from the Worker.
     if (event.route === "/mcp") {
       headers["User-Agent"] = "ClearRecon-MCP/1.0";

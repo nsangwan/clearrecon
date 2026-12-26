@@ -1,4 +1,4 @@
-import { sendPolarPaid } from "../opsTelemetry";
+import { OPS_APP, sendPolarPaid } from "../opsTelemetry";
 import { DurableObject } from "cloudflare:workers";
 import {
   generateCopilotResponse,
@@ -105,12 +105,26 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
   }
 
   // Only telemetry:polar uses this queue. A null due time is a delivered receipt.
-  async enqueuePaidOrder(key: string): Promise<boolean> {
-    const storage = this.ctx.storage;
-    storage.sql.exec(`CREATE TABLE IF NOT EXISTS paid_orders (
+  private initPaidOrders() {
+    const { sql } = this.ctx.storage;
+    sql.exec(`CREATE TABLE IF NOT EXISTS paid_orders (
       order_key TEXT PRIMARY KEY, due INTEGER, failures INTEGER NOT NULL DEFAULT 0
     )`);
-    storage.sql.exec("CREATE INDEX IF NOT EXISTS paid_due ON paid_orders(due) WHERE due IS NOT NULL");
+    sql.exec("CREATE INDEX IF NOT EXISTS paid_due ON paid_orders(due) WHERE due IS NOT NULL");
+    // Legacy rows have no payment evidence. Keep delivered keys for replay protection.
+    sql.exec(`CREATE TABLE IF NOT EXISTS paid_evidence (
+      digest TEXT PRIMARY KEY, cents INTEGER NOT NULL
+    )`);
+  }
+
+  async enqueuePaidOrder({ orderId, totalAmountCents }: { orderId: string; totalAmountCents: number }): Promise<boolean> {
+    if (!orderId?.trim() || !Number.isSafeInteger(totalAmountCents) || totalAmountCents <= 0) return false;
+    const storage = this.ctx.storage;
+    this.initPaidOrders();
+    const legacyKey = "order:" + orderId;
+    // Preserve the original Ops idempotency key without persisting new raw IDs.
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(OPS_APP + ":polar:" + legacyKey));
+    const key = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
     const now = Date.now();
     const alarm = await storage.getAlarm();
     // Schedule before persisting so a crash cannot strand a pending receipt.
@@ -119,25 +133,35 @@ export class ReconWorkspaceDO extends DurableObject<Env> {
     const inserted = storage.sql.exec(
       `INSERT INTO paid_orders (order_key, due)
        SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM billing_events WHERE event_id = ?)
+         AND NOT EXISTS (SELECT 1 FROM paid_orders WHERE order_key = ? AND due IS NULL)
        ON CONFLICT(order_key) DO NOTHING RETURNING order_key`,
-      key, now, key
+      key, now, legacyKey, legacyKey
     ).toArray().length === 1;
+    if (inserted) storage.sql.exec("INSERT INTO paid_evidence VALUES (?, ?)", key, totalAmountCents);
     await scheduling;
     return inserted;
   }
 
   async alarm(): Promise<void> {
     const storage = this.ctx.storage;
-    const pending = storage.sql.exec<{ order_key: string; failures: number }>(
-      "SELECT order_key, failures FROM paid_orders WHERE due <= ? ORDER BY due LIMIT 6",
+    this.initPaidOrders();
+    const pending = storage.sql.exec<{ order_key: string; failures: number; cents: number | null }>(
+      `SELECT order_key, failures, cents FROM paid_orders LEFT JOIN paid_evidence ON digest = order_key
+       WHERE due <= ? ORDER BY due LIMIT 6`,
       Date.now()
-    ).toArray();
+    ).toArray().filter((row): row is typeof row & { cents: number } => {
+      if (/^[0-9a-f]{64}$/.test(row.order_key) && row.cents != null &&
+          Number.isSafeInteger(row.cents) && row.cents > 0) return true;
+      storage.sql.exec("DELETE FROM paid_orders WHERE order_key = ?", row.order_key);
+      storage.sql.exec("DELETE FROM paid_evidence WHERE digest = ?", row.order_key);
+      return false;
+    });
 
     if (pending.length) {
       // Arm recovery before outbound I/O, including for a restart during delivery.
       await storage.setAlarm(Date.now() + 30_000);
-      await Promise.all(pending.map(async ({ order_key, failures }) => {
-        const status = await sendPolarPaid(order_key).catch(() => 0);
+      await Promise.all(pending.map(async ({ order_key, failures, cents }) => {
+        const status = await sendPolarPaid(order_key, cents).catch(() => 0);
         const sent = status >= 200 && status < 300;
         const delay = Math.min(3600_000, 30_000 * 2 ** Math.min(failures, 7));
         if (!sent) console.warn("checkout_paid delivery failed", { status, retryMs: delay });

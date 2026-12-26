@@ -84,6 +84,7 @@ export function proUpgrade(
     proPolarCheckoutUrl: validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL),
     monthlyUsd,
     ...wiseInvoiceLinks(publicBaseUrl),
+    recovery: '$19 One-Time Pack or Pro activation or recovery via POST /api/v1/billing/activate-license with the same X-Workspace-Id and JSON {"licenseKey":"<Polar license key>"} or {"email":"<purchase email>","receiptId":"<Polar order ID or checkout ID>"}.',
     mcpEndpoint: CLEARRECON_CANONICAL_ORIGIN + "/mcp",
   };
 }
@@ -96,6 +97,5 @@ export function mcpUpgrade(env: Env) {
     upgradeUrl: PACK19_CHECKOUT_URL,
     invoicePlans: { teamMonthlyUsd: 149, enterprise: "custom" },
     access: "Reuse X-Workspace-Id across requests. For Pro, send Authorization: Bearer <Polar license key>.",
-    recovery: '$19 One-Time Pack or Pro activation or recovery via POST /api/v1/billing/activate-license with the same X-Workspace-Id and JSON {"licenseKey":"<Polar license key>"} or {"email":"<purchase email>","receiptId":"<Polar order ID or checkout ID>"}.',
   };
 }

@@ -71,7 +71,7 @@ import {
 import { CLEARRECON_ICON_SVG } from "./ui/icon";
 import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
-import { checkoutIpHash, OPS_APP, emitOps, emitRun, synthetic, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
+import { polarPaymentEvidence, checkoutIpHash, OPS_APP, emitOps, emitRun, synthetic, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
 export { ReconAgent, ReconWorkspaceDO };
 
@@ -522,10 +522,10 @@ const router = {
       // =====================================================================
       // HTML PAGES: /, SEO ERP Pages, /pricing, /sheets-addon, /privacy, /terms, /support, /dispute/:token
       // =====================================================================
-      const checkout = pathname.match(/^\/(?:api\/)?checkout(?:\/(pack19|pro|monthly|pro-monthly|polar))?\/?$/);
+      const checkout = pathname.match(/^\/(?:api\/)?checkout(?:\/(19|pack19|pro|monthly|pro-monthly|polar))?\/?$/);
       if (checkout) {
         if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
-        const pack = !checkout[1] || checkout[1] === "pack19" || checkout[1] === "polar";
+        const pack = !checkout[1] || checkout[1] === "19" || checkout[1] === "pack19" || checkout[1] === "polar";
         const location = validatePolarCheckoutUrl(pack ? Reflect.get(env, "POLAR_PACK19_URL") : env.POLAR_CHECKOUT_URL);
         if (!location) {
           const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
@@ -1915,6 +1915,11 @@ const router = {
         const event = { provider, eventType, eventId: verification.eventId, customerId } as const;
         let applied;
         if (provider === "polar") {
+          // Both product paths call this only after signature and product verification.
+          const queuePayment = async () => {
+            const evidence = polarPaymentEvidence(request, payload, data);
+            if (evidence) await env.RECON_WORKSPACE.getByName("telemetry:polar").enqueuePaidOrder(evidence);
+          };
           const product = data.product as { id?: unknown; organization_id?: unknown } | undefined;
           const benefit = data.benefit as typeof product;
           const subscription = data.subscription as {
@@ -1963,9 +1968,7 @@ const router = {
                 });
                 duplicate = duplicate || granted.duplicate;
               }
-              const telemetryKey = typeof data.id === "string" && data.id
-                ? "order:" + data.id : "event:" + verification.eventId;
-              await env.RECON_WORKSPACE.getByName("telemetry:polar").enqueuePaidOrder(telemetryKey);
+              await queuePayment();
               if (customerId) {
                 for (const id of [data.id, data.checkout_id]) {
                   const digest = await receiptKey(id, customer?.email ?? data.customer_email);
@@ -2029,10 +2032,7 @@ const router = {
           }
           if (eventType === "order.paid" && data.paid !== false &&
               (data.status == null || data.status === "paid")) {
-            const key = typeof data.id === "string" && data.id
-              ? "order:" + data.id : "event:" + verification.eventId;
-            const receipts = env.RECON_WORKSPACE.getByName("telemetry:polar");
-            await receipts.enqueuePaidOrder(key);
+            await queuePayment();
             if (customerId && polar.active) {
               for (const id of [data.id, data.checkout_id]) {
                 const digest = await receiptKey(id, customer?.email ?? data.customer_email);
@@ -2045,16 +2045,6 @@ const router = {
           if (!target) return jsonResponse({ ok: false, error: "Missing workspace_id." }, 400);
           applied = await env.RECON_WORKSPACE.getByName("ws:" + target).applyBillingWebhook({
             ...event, workspaceId: target,
-          });
-        }
-
-        if (!applied.duplicate && applied.entitlement.plan === "PRO" && provider === "dodo") {
-          emitOps(ctx, request, {
-            app: OPS_APP,
-            kind: "funnel",
-            stage: "checkout_paid",
-            route: pathname,
-            context: `${provider}:${eventType}`,
           });
         }
 

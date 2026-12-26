@@ -57,12 +57,12 @@ function fixture() {
     const response = await send("/mcp", { jsonrpc: "2.0", id: 1, method, params: { name, arguments: args } }, headers);
     return await response.json() as any;
   }
-  async function event(type: string, data: object, offset = 0, id: string = crypto.randomUUID(), telemetry = false) {
-    const body = JSON.stringify({ type, timestamp: new Date(Date.now() + offset).toISOString(),
+  async function event(type: string, data: object, offset = 0, id: string = crypto.randomUUID(), headers = {}, envelope = {}) {
+    const body = JSON.stringify({ ...envelope, type, timestamp: new Date(Date.now() + offset).toISOString(),
       data: { product_id: POLAR_PRODUCT_ID, customer_id: "c1", ...data } });
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = await computeHmacSha256(new TextEncoder().encode(secret), id + "." + timestamp + "." + body);
-    const response = await send(hook, body, { "x-ops-telemetry-test": telemetry ? "1" : "0", "user-agent": "PolarBot synthetic", "webhook-id": id, "webhook-timestamp": timestamp,
+    const response = await send(hook, body, { "user-agent": "PolarBot", ...headers, "webhook-id": id, "webhook-timestamp": timestamp,
       "webhook-signature": "v1," + btoa(String.fromCharCode(...signature)) });
     expect(response.status).toBe(200);
     return response.json();
@@ -218,11 +218,11 @@ it("replaces stale references per redirect without forwarding caller data", asyn
   const configured = "?campaign=winter&reference_id=stale";
   Object.assign(env, { POLAR_PACK19_URL: pack19Checkout + configured, POLAR_CHECKOUT_URL: checkout + configured });
   const seen = new Set<string>();
-  for (const tier of ["", "polar", "pack19", "pro", "monthly", "pro-monthly"]) {
-    const expected = ["", "polar", "pack19"].includes(tier) ? pack19Checkout : checkout;
+  for (const tier of ["", "19", "polar", "pack19", "pro", "monthly", "pro-monthly"]) {
+    const expected = ["", "19", "polar", "pack19"].includes(tier) ? pack19Checkout : checkout;
     for (const prefix of ["", "/api"]) {
-      const path = prefix + "/checkout/" + tier + "?reference_id=caller&email=private@example.com";
-      for (let i = 0; i < 2; i++) {
+      for (const suffix of ["", "/", "", "/"]) {
+        const path = prefix + "/checkout" + (tier ? "/" + tier : "") + suffix + "?reference_id=caller&email=private@example.com";
         const response = await send(path, undefined, { ...navigation, "x-pistack-internal": "1" }, "GET");
         expect(response.headers.has("set-cookie")).toBe(false);
         const reference = expectCheckout(response, expected + "?campaign=winter");
@@ -325,22 +325,72 @@ it("bounds legacy Polar upgrades from the stored payment date on restart", async
   expect(store.getEntitlement("legacy", "2026-02-02T00:00:00Z").plan).toBe("FREE");
 });
 
+it("includes Pack, Wise and receipt recovery in the ERP posting paywall", async () => {
+  const { send } = fixture();
+  const response = await send("/api/v1/export-csv", { result: {} });
+  expect(response.status).toBe(402);
+  expect(await response.json()).toMatchObject({ upgrade: {
+    pack19Usd: 19, pack19CheckoutUrl: origin + "/checkout/pack19",
+    wiseB2bInvoiceEndpoint: origin + "/api/v1/lead",
+    recovery: expect.stringContaining("receiptId"),
+  } });
+});
+
+const paid = { paid: true, total_amount: 4900 };
+
+it.each([POLAR_PRODUCT_ID, POLAR_PACK19_PRODUCT_ID])("requires production payment evidence for %s", async product_id => {
+  const { event, storage } = fixture();
+  const order = { ...paid, id: "private-order", product_id, customer_id: null };
+  for (const invalid of [
+    { id: undefined }, { id: "  " }, { id: 1 }, { order_id: "conflict" },
+    { paid: undefined }, { paid: false }, { paid: "true" }, { status: "refunded" },
+    { refunded_amount: 1 }, { canceled_at: "today" }, { subscription: { status: "canceled" } },
+    { total_amount: undefined, net_amount: 1900 }, { total_amount: 0, net_amount: 1900 },
+    { total_amount: -1 }, { total_amount: 1.1 }, { total_amount: "19" },
+    { total_amount: Number.MAX_SAFE_INTEGER + 1 }, { metadata: { isTest: true } },
+    { sandbox: true }, { livemode: false }, { metadata: { source: "internal-smoke" } },
+  ]) await event("order.paid", { ...order, ...invalid });
+  await event("order.paid", order, 0, undefined, { "X-PiStack-Internal": "1" });
+  await event("order.paid", order, 0, undefined, { "user-agent": "PolarBot synthetic" });
+  await event("order.paid", order, 0, undefined, {}, { metadata: { environment: "sandbox" } });
+  expect(storage.scheduled).toBeNull();
+});
+
+it("sends only hashed Pack evidence and discards legacy alarms across restarts", async () => {
+  const { storage, fireAlarm, event } = fixture();
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  storage.sql.exec("CREATE TABLE paid_orders (order_key TEXT PRIMARY KEY, due INTEGER, failures INTEGER NOT NULL DEFAULT 0)");
+  storage.sql.exec("INSERT INTO paid_orders VALUES ('order:legacy',0,1), ('order:delivered',NULL,0)");
+  storage.scheduled = Date.now();
+  await fireAlarm();
+  expect(spy).not.toHaveBeenCalled();
+  expect(storage.scheduled).toBeNull();
+  const order = { product_id: POLAR_PACK19_PRODUCT_ID, paid: true, total_amount: 1900 };
+  await event("order.paid", { ...order, id: "delivered" });
+  await event("order.paid", { ...order, order_id: "private-order" });
+  await fireAlarm();
+  expect(spy).toHaveBeenCalledTimes(1);
+  const body = String(spy.mock.calls[0][1]?.body);
+  expect(body).not.toContain("private-order");
+  expect(JSON.parse(body)).toMatchObject({ order_id: expect.stringMatching(/^[a-f0-9]{64}$/), totalAmountCents: 1900 });
+});
+
 it("reports a verified Polar order once across retries without workspace or customer metadata", async () => {
   const { event, fireAlarm } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
-  await Promise.all(["a", "b"].map(id => event("order.paid", { id: "order1", customer_id: null }, 0, id)));
+  await Promise.all(["a", "b"].map(id => event("order.paid", { ...paid, id: "order1", customer_id: null }, 0, id)));
   await fireAlarm();
   for (const id of ["first", "first", "second"]) {
-    await event("order.paid", { id: "order1", customer_id: null }, 0, id, true);
+    await event("order.paid", { ...paid, id: "order1", customer_id: null }, 0, id);
   }
-  await event("order.paid", { id: "order2", product_id: "other" }, 0, "third", true);
+  await event("order.paid", { ...paid, id: "order2", product_id: "other" }, 0, "third");
   await fireAlarm();
   expect(spy).toHaveBeenCalledTimes(1);
   const [url, options] = spy.mock.calls[0];
   expect(url).toBe("https://ops.pistacks.com/v1/event");
   expect(options?.redirect).toBe("manual");
   expect(new Headers(options?.headers).get("user-agent")).toBe("ClearRecon-Billing/1.0");
-  expect(JSON.parse(String(options?.body))).toMatchObject({ app: "clearrecon", kind: "funnel", stage: "checkout_paid", isBot: false });
+  expect(JSON.parse(String(options?.body))).toMatchObject({ app: "clearrecon", kind: "funnel", stage: "checkout_paid", isBot: false, totalAmountCents: 4900, order_id: expect.stringMatching(/^[a-f0-9]{64}$/) });
 });
 
 it("retries Ops across restarts without losing a product-scoped purchase lacking billing_reason", async () => {
@@ -350,7 +400,7 @@ it("retries Ops across restarts without losing a product-scoped purchase lacking
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValue(new Response(null, { status: 202 }));
-  const order = { id: "purchase", product_id: undefined, product: { id: POLAR_PRODUCT_ID },
+  const order = { ...paid, id: "purchase", product_id: undefined, product: { id: POLAR_PRODUCT_ID },
     metadata: { workspace_id: "ws_test" } };
   expect(await event("order.unknown", order)).toMatchObject({ ignored: "unhandled_event" });
   expect(await event("order.paid", { ...order, product_id: "other" })).toMatchObject({ ignored: "other_product" });
@@ -366,7 +416,7 @@ it("retries Ops across restarts without losing a product-scoped purchase lacking
   expect(spy).toHaveBeenCalledTimes(3);
   const keys = spy.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
   for (const [, init] of spy.mock.calls) {
-    expect(JSON.parse(String(init?.body))).toMatchObject({ stage: "checkout_paid", isBot: false });
+    expect(JSON.parse(String(init?.body))).toMatchObject({ stage: "checkout_paid", isBot: false, totalAmountCents: 4900, order_id: expect.stringMatching(/^[a-f0-9]{64}$/) });
   }
   expect(keys[0]).toMatch(/^[a-f0-9]{64}$/);
   expect(new Set(keys).size).toBe(1);
@@ -395,8 +445,8 @@ it("honors pre-deployment receipts and drains distinct orders beyond one alarm b
   const store = new (await import("../src/do/workspaceStore")).WorkspaceStore(storage.sql);
   store.initSchema();
   storage.sql.exec("INSERT INTO billing_events VALUES ('order:old','polar','checkout_paid','telemetry','2026-01-01')");
-  await event("order.paid", { id: "old" });
-  for (let i = 0; i < 7; i++) await event("order.paid", { id: String(i) });
+  await event("order.paid", { ...paid, id: "old" });
+  for (let i = 0; i < 7; i++) await event("order.paid", { ...paid, id: String(i) });
   await fireAlarm();
   expect(spy).toHaveBeenCalledTimes(6);
   await fireAlarm();
