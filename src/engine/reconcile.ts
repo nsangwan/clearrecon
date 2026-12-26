@@ -133,8 +133,12 @@ function vendorsCompatible(targetVendorName: string, lineVendorName?: string): b
   const targetKey = normalizeVendorKey(targetVendorName);
   const lineKey = normalizeVendorKey(lineVendorName);
   if (targetKey === "default-vendor" || lineKey === "default-vendor") return false;
-  // Strictly exact normalized vendor key equality — NO substring matching (Alpha !== Alpha Logistics)!
-  return targetKey === lineKey;
+  // Strictly exact normalized vendor key equality (allowing parenthetical DBA/acronym tags like "Acme Corp (ACME)" == "Acme Corp") — NO substring matching (Alpha !== Alpha Logistics)!
+  if (targetKey === lineKey) return true;
+  const stripParens = (s: string) => s.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+  const tBase = normalizeVendorKey(stripParens(targetVendorName));
+  const lBase = normalizeVendorKey(stripParens(lineVendorName));
+  return tBase !== "default-vendor" && lBase !== "default-vendor" && tBase === lBase;
 }
 
 function classifyDiscrepancy(
