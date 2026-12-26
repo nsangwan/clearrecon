@@ -14,6 +14,17 @@ const reconcile = "reconcile_vendor_statement";
 const summary = "summarize_discrepancies";
 const rows = (reference: string) => ({ statementLines: [{ reference, amount: "42.17" }] });
 
+function expectCheckout(response: Response, expected: string) {
+  expect(response.status).toBe(307);
+  const url = new URL(response.headers.get("location")!);
+  const references = url.searchParams.getAll("reference_id");
+  expect(references).toHaveLength(1);
+  expect(references[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  url.searchParams.delete("reference_id");
+  expect(url.href).toBe(expected);
+  return references[0];
+}
+
 function fixture() {
   const storage = {
     sql: createNodeSqliteStorage(),
@@ -119,7 +130,7 @@ it("unlocks the blocked statement after a metadata-free paid order and license a
   expect(blocked.status).toBe(402);
   expect(await blocked.json()).toMatchObject({ checkoutUrl: origin + "/checkout/pack19" });
   const redirect = await send("/checkout/pro", undefined, navigation, "GET");
-  expect(redirect.headers.get("location")).toBe(checkout);
+  expectCheckout(redirect, checkout);
   expect(stages.filter(stage => stage === "upgrade_click")).toHaveLength(1);
   await event("order.paid", { id: "purchase" });
   expect((await send(path, rows("B"))).status).toBe(402);
@@ -202,19 +213,37 @@ const navigation = {
   "sec-fetch-site": "same-origin", "sec-fetch-user": "?1", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
 };
 
+it("replaces stale references per redirect without forwarding caller data", async () => {
+  const { send, env } = fixture();
+  const configured = "?campaign=winter&reference_id=stale";
+  Object.assign(env, { POLAR_PACK19_URL: pack19Checkout + configured, POLAR_CHECKOUT_URL: checkout + configured });
+  const seen = new Set<string>();
+  for (const tier of ["", "polar", "pack19", "pro", "monthly", "pro-monthly"]) {
+    const expected = ["", "polar", "pack19"].includes(tier) ? pack19Checkout : checkout;
+    for (const prefix of ["", "/api"]) {
+      const path = prefix + "/checkout/" + tier + "?reference_id=caller&email=private@example.com";
+      for (let i = 0; i < 2; i++) {
+        const response = await send(path, undefined, { ...navigation, "x-pistack-internal": "1" }, "GET");
+        expect(response.headers.has("set-cookie")).toBe(false);
+        const reference = expectCheckout(response, expected + "?campaign=winter");
+        expect(seen.has(reference)).toBe(false);
+        seen.add(reference);
+      }
+    }
+  }
+});
+
 it("counts one activated navigation across aliases without redirecting to caller-supplied destinations", async () => {
   const { send } = fixture();
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
   const first = await send("/api/checkout/monthly?url=https://example.com", undefined, navigation, "GET");
-  expect(first.status).toBe(307);
-  expect(first.headers.get("location")).toBe(checkout);
+  expectCheckout(first, checkout);
   expect(first.headers.get("cache-control")).toBe("no-store");
   const cookie = "__Host-clearrecon_checkout=1";
   expect(first.headers.get("set-cookie")).toBe(cookie + "; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
-  for (const path of ["/checkout/pro", "/api/checkout/pro", "/api/checkout/polar/", "/checkout/pro-monthly"]) {
+  for (const path of ["/checkout/pro", "/api/checkout/pro", "/checkout/pro-monthly"]) {
     const response = await send(path, undefined, { ...navigation, cookie: "other=1; " + cookie + "; last=1" }, "GET");
-    expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe(checkout);
+    expectCheckout(response, checkout);
     expect(response.headers.has("set-cookie")).toBe(false);
   }
   expect(spy).toHaveBeenCalledTimes(1);
@@ -248,8 +277,7 @@ it("redirects probes, speculative requests and HEAD without a click or cookie", 
     navigation,
   ]) {
     const response = await send("/checkout/pro", undefined, headers, headers === navigation ? "HEAD" : "GET");
-    expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe(checkout);
+    expectCheckout(response, checkout);
     expect(response.headers.has("set-cookie")).toBe(false);
   }
   expect(spy).not.toHaveBeenCalled();
@@ -442,8 +470,7 @@ it("redirects /checkout/pack19 with Fetch Metadata tracking and exposes pack19 i
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
 
   const first = await send("/checkout/pack19", undefined, navigation, "GET");
-  expect(first.status).toBe(307);
-  expect(first.headers.get("location")).toBe(pack19Checkout);
+  expectCheckout(first, pack19Checkout);
   expect(first.headers.get("cache-control")).toBe("no-store");
   expect(first.headers.get("set-cookie")).toBe("__Host-clearrecon_checkout=1; Max-Age=30; Path=/; Secure; HttpOnly; SameSite=Lax");
   expect(spy).toHaveBeenCalledTimes(1);
@@ -532,8 +559,8 @@ it("handles $19 pack credit grant, idempotency, atomic single export redemption,
 
 it("defaults checkout aliases and public offers to the one-time pack", async () => {
   const { send, rpc } = fixture();
-  for (const path of ["/checkout", "/api/checkout/"]) {
-    expect((await send(path, undefined, {}, "GET")).headers.get("location")).toBe(pack19Checkout);
+  for (const path of ["/checkout", "/api/checkout/", "/checkout/polar", "/api/checkout/polar/"]) {
+    expectCheckout(await send(path, undefined, {}, "GET"), pack19Checkout);
   }
   const banned = /workbench|deterministic|non-summing|socrata|strictly unbundled|evidence graph|discrepancy sheet|co-pilot/i;
   const pack = origin + "/checkout/pack19";

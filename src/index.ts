@@ -525,7 +525,7 @@ const router = {
       const checkout = pathname.match(/^\/(?:api\/)?checkout(?:\/(pack19|pro|monthly|pro-monthly|polar))?\/?$/);
       if (checkout) {
         if (method !== "GET") return jsonResponse({ error: "Use GET." }, 405, { Allow: "GET, HEAD" });
-        const pack = !checkout[1] || checkout[1] === "pack19";
+        const pack = !checkout[1] || checkout[1] === "pack19" || checkout[1] === "polar";
         const location = validatePolarCheckoutUrl(pack ? Reflect.get(env, "POLAR_PACK19_URL") : env.POLAR_CHECKOUT_URL);
         if (!location) {
           const response = request.headers.get("accept")?.toLowerCase().includes("application/json")
@@ -535,7 +535,10 @@ const router = {
           response.headers.set("Vary", "Accept");
           return response;
         }
-        const headers = new Headers({ Location: location, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
+        // Keep workspace credentials first-party. Only forward the configured URL and a fresh reference.
+        const destination = new URL(location);
+        destination.searchParams.set("reference_id", crypto.randomUUID());
+        const headers = new Headers({ Location: destination.href, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
         const ipHash = isCheckoutClick(request) && checkoutIpHash(request, env.OPS_EVAL_INGEST_TOKEN);
         if (ipHash) {
           const tier = pack ? "pack19" : "pro";
