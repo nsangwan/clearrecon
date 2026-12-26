@@ -59,7 +59,7 @@ function mapExport(rows: string[][]): string[][] {
   if (!register && !spend && !stripe && !hungarian && !bank) return rows;
 
   if (new Set(header).size !== header.length) throw new ImportError("Remove duplicate export headers. " + importHelp);
-  const result = [["Date", "Reference", "Amount", "Currency", "Description", "Supplier"]];
+  const result = [["Date", "Reference", "Amount", "Currency", "Description", "Supplier", "Type"]];
   let previous: number | undefined;
   for (const row of rows.slice(1)) {
     const get = (name: string) => row[header.indexOf(name)] ?? "";
@@ -76,21 +76,22 @@ function mapExport(rows: string[][]): string[][] {
       if (!date || !get(register.ref) || !get(register.paid)) {
         throw new ImportError("Check each payment date, check or voucher number and paid amount. " + importHelp);
       }
-      // Disbursements reduce AP. Negative allocations reverse that movement.
+      // Disbursements reduce AP. Negative allocations reverse that movement as an explicit payment reversal.
       const delta = -parseMoneyToCents(get(register.paid));
+      const rowType = delta > 0 ? "PAYMENT_REVERSAL" : "PAYMENT";
       result.push([date, get(register.ref), formatPlainDecimal(delta), get("currency") || "USD",
-        get("invoices_paid") || get("invoice_description") || get("department_name"), get("vendor_name")]);
+        get("invoices_paid") || get("invoice_description") || get("department_name"), get("vendor_name"), rowType]);
     } else if (spend) {
       const date = get("date").match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
       if (!date) throw new ImportError("Check day/month/year in the spending export.");
       result.push([`${date[3]}-${date[2]}-${date[1]}`, get("transaction number"), get("spend") || get("amount"),
-        get("currency") || "GBP", get("description") || get("expense type"), get("supplier name") || get("supplier")]);
+        get("currency") || "GBP", get("description") || get("expense type"), get("supplier name") || get("supplier"), ""]);
     } else if (stripe) {
       result.push([get("created_utc").split(" ")[0], get("balance_transaction_id"), get("net"),
-        get("currency"), get("description"), ""]);
+        get("currency"), get("description"), "", ""]);
     } else if (hungarian) {
       result.push([get("könyvelés dátuma"), get("tranzakcióazonosító"), get("összeg"),
-        get("devizanem"), get("közlemény"), get("partner név")]);
+        get("devizanem"), get("közlemény"), get("partner név"), ""]);
     } else {
       const [debit, credit, balance] = ["debit", "credit", "balance"].map(key => {
         const cell = get(key);
@@ -103,12 +104,12 @@ function mapExport(rows: string[][]): string[][] {
       }
       const opening = balance - credit + debit;
       if (!Number.isSafeInteger(opening)) throw new ImportError(importHelp);
-      if (previous === undefined) result.push(["Opening Balance", "", formatPlainDecimal(opening), "", "", ""]);
+      if (previous === undefined) result.push(["Opening Balance", "", formatPlainDecimal(opening), "", "", "", ""]);
       previous = balance;
-      result.push([get("date"), get("details"), formatPlainDecimal(credit - debit), "", get("details"), ""]);
+      result.push([get("date"), get("details"), formatPlainDecimal(credit - debit), "", get("details"), "", ""]);
     }
   }
-  if (previous !== undefined) result.push(["Closing Balance", "", formatPlainDecimal(previous), "", "", ""]);
+  if (previous !== undefined) result.push(["Closing Balance", "", formatPlainDecimal(previous), "", "", "", ""]);
   if (new Set(result.slice(1).map(row => row[3].toUpperCase())).size > 1) {
     throw new ImportError("Split the export by currency. " + importHelp);
   }

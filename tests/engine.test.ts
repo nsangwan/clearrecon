@@ -180,7 +180,7 @@ describe("5-Pass Deterministic Matcher & Penny-Exact Balance Proof", () => {
     const stmtCsv = `Date,Ref,Type,Debit,Credit,Currency,Description
 2026-11-05,INV-10,INVOICE,1000.00,,USD,Standard service
 2026-11-06,INV-20,INVOICE,500.42,,USD,GST rounding item
-2026-11-07,INV-30,INVOICE,920.00,,EUR,EUR conversion invoice
+2026-11-07,INV-30,INVOICE,920.00,,USD,EUR conversion invoice (FX rate 1.08)
 2026-11-08,PMT-40,PAYMENT,,600.00,USD,50% installment received`;
 
     const ledCsv = `Date,Ref,Type,Amount,Currency,Description

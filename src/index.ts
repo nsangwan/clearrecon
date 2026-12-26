@@ -1,11 +1,16 @@
+import { routeAgentRequest } from "agents";
+import { formatReconAgentName, parseReconAgentName, ReconAgent } from "./agent/ReconAgent";
 import { checkBothSides, ImportError, importHelp } from "./engine/imports";
+import { buildSupplierInquiryEmail } from "./engine/inquiryEmail";
+import { buildReconciliationWorkpaperXlsx } from "./engine/workpaperXlsx";
+import { parseXlsxBuffer } from "./engine/xlsxReader";
 import { priceFeedback } from "./priceFeedback";
 import { runCapture } from "./runEval";
 import { MAX_BODY_BYTES, readBoundedBody } from "./requestBody";
 import { POLAR_ORG_ID, recoverReceipt, recoverPack19Receipt, receiptKey, POLAR_PRODUCT_ID, POLAR_BENEFIT_ID, getPack19ProductId, checkLicense, polarState } from "./polar";
 import { PRO_CHECKOUT_URL, PACK19_CHECKOUT_URL, validatePolarCheckoutUrl, getPublicConfig, proUpgrade } from "./pro";
 import { handleIntentRequest, handleLeadRequest } from "./conversion";
-import { extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
+import { estimateExtractionReservationTokens, extractUnstructuredStatement, parseLedgerInput } from "./ai/extractor";
 import type { LearnedRulePatch } from "./ai/copilot";
 import { ReconWorkspaceDO } from "./do/ReconWorkspaceDO";
 import {
@@ -26,12 +31,15 @@ import {
   type RawLineInput,
 } from "./engine/inputs";
 import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
-import { exportAccountingCsv, reconcileStatementVsLedger } from "./engine/reconcile";
+import { exportAccountingCsvDetailed, reconcileStatementVsLedger } from "./engine/reconcile";
 import type {
   ApLedgerLine,
+  CsvExportMode,
   CsvExportTarget,
+  CutoffProvenance,
   LedgerSourceFormat,
   ReconciliationResult,
+  SourceVerification,
   SupplierStatementLine,
 } from "./engine/types";
 import {
@@ -65,7 +73,7 @@ import { renderWorkbenchHtml } from "./ui/workbenchPage";
 import { verifyWebhookHmac } from "./webhooks/verify";
 import { checkoutIpHash, OPS_APP, emitOps, emitRun, synthetic, shouldSkipOpsFetch, type OpsEventPayload, sanitizeOpsMessage } from "./opsTelemetry";
 
-export { ReconWorkspaceDO };
+export { ReconAgent, ReconWorkspaceDO };
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -109,6 +117,204 @@ async function readBoundedText(request: Request, maxBytes = MAX_BODY_BYTES): Pro
   const result = await readBoundedBody(request, maxBytes);
   if (!result.ok) throw new PayloadTooLargeError(maxBytes);
   return result.text;
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function parseCookies(header: string | null): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k && !["__proto__", "constructor", "prototype"].includes(k)) out[k] = v;
+  }
+  return out;
+}
+
+function extractWorkspaceCredential(request: Request, url?: URL): { cookieWorkspaceId?: string; token?: string } {
+  const headerToken = request.headers.get("X-Workspace-Token")?.trim();
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const isHttps = url ? url.protocol === "https:" : request.url.startsWith("https://");
+  // On HTTPS, accept ONLY __Host-cr_ws (never cr_ws) to prevent cookie-tossing (H11)
+  const rawCookie = isHttps ? cookies["__Host-cr_ws"] : (cookies["__Host-cr_ws"] || cookies["cr_ws"]);
+  if (rawCookie) {
+    const dot = rawCookie.indexOf(".");
+    if (dot > 3) {
+      const cookieWorkspaceId = rawCookie.slice(0, dot);
+      const cookieToken = rawCookie.slice(dot + 1);
+      return { cookieWorkspaceId, token: headerToken || cookieToken };
+    }
+  }
+  return { token: headerToken };
+}
+
+function isTrustedBrowserOrigin(
+  request: Request,
+  url: URL,
+  publicBaseUrl: string,
+  requireOrigin = false
+): boolean {
+  const origin = request.headers.get("Origin");
+  if (!origin) return !requireOrigin;
+  const isLocalHost = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  try {
+    const parsedOrigin = new URL(origin);
+    const allowedOrigin = new URL(publicBaseUrl).origin;
+    if (parsedOrigin.origin === allowedOrigin) return true;
+    if (isLocalHost && ["localhost", "127.0.0.1", "[::1]"].includes(parsedOrigin.hostname)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyWorkspaceAccess(
+  request: Request,
+  env: Env,
+  workspaceId: string,
+  url: URL,
+  publicBaseUrl: string
+): Promise<{ ok: true } | { ok: false; status: 401 | 403; error: string }> {
+  const headerToken = request.headers.get("X-ClearRecon-Workspace-Token")?.trim() || undefined;
+  const cred = extractWorkspaceCredential(request);
+  const usedCookieAuth = !headerToken && Boolean(cred.cookieWorkspaceId);
+  const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+  if (typeof wsStub.verifyAuthTokenHash !== "function") return { ok: true };
+  const tokenHash = cred.token ? await sha256Hex(cred.token) : null;
+  const auth = await wsStub.verifyAuthTokenHash(workspaceId, tokenHash);
+  if (!auth.claimed) return { ok: true };
+  if (!auth.allowed) {
+    return { ok: false, status: 401, error: "Workspace authentication required or invalid workspace token." };
+  }
+  const isMutationOrWs =
+    (request.method !== "GET" && request.method !== "HEAD") ||
+    request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  if (isMutationOrWs && !isTrustedBrowserOrigin(request, url, publicBaseUrl, usedCookieAuth)) {
+    return { ok: false, status: 403, error: "Untrusted or missing request origin for cookie-authenticated workspace mutation." };
+  }
+  return { ok: true };
+}
+
+async function computeLinesFingerprint(lines: Array<{ date: string; normalizedRef: string; type: string; payableDeltaCents: number; currency: string }>): Promise<string> {
+  const canonical = lines
+    .map((l) => `${l.date}:${l.normalizedRef}:${l.type}:${l.payableDeltaCents}:${l.currency}`)
+    .sort()
+    .join(";");
+  return (await sha256Hex(canonical)).slice(0, 24);
+}
+
+async function computeFullSourceFingerprint(opts: {
+  vendorName: string;
+  currency: string;
+  statementCutoffDate?: string;
+  statementOpeningCents: number;
+  ledgerOpeningCents: number;
+  extractedClosingBalanceCents?: number;
+  statementLines: SupplierStatementLine[];
+  ledgerLines: ApLedgerLine[];
+}): Promise<string> {
+  const sCanonical = opts.statementLines
+    .map((l) => `${l.date}:${l.reference}:${l.normalizedRef}:${l.type}:${l.payableDeltaCents}:${l.currency}:${l.description ?? ""}`)
+    .sort()
+    .join(";");
+  const lCanonical = opts.ledgerLines
+    .map((l) => `${l.date}:${l.reference}:${l.normalizedRef}:${l.type}:${l.payableDeltaCents}:${l.currency}:${l.vendorName ?? ""}:${l.description ?? ""}`)
+    .sort()
+    .join(";");
+  const payload = `${opts.vendorName.trim().toLowerCase()}|${opts.currency.toUpperCase()}|${opts.statementCutoffDate || ""}|${opts.statementOpeningCents}|${opts.ledgerOpeningCents}|${opts.extractedClosingBalanceCents ?? "none"}|${sCanonical}|${lCanonical}`;
+  return (await sha256Hex(payload)).slice(0, 24);
+}
+
+async function notifyAgentRevision(
+  env: Env,
+  workspaceId: string,
+  sessionId: string,
+  revision: number,
+  result: ReconciliationResult
+): Promise<void> {
+  try {
+    if (!env.RECON_AGENT) return;
+    const agentName = formatReconAgentName(workspaceId, sessionId);
+    const stub = env.RECON_AGENT.getByName(agentName) as unknown as {
+      notifyRevision?: (u: {
+        workspaceId: string;
+        sessionId: string;
+        vendorName: string;
+        currency: string;
+        cutoffDate: string;
+        revision: number;
+        unexplainedDiffCents: number;
+        unmatchedCount: number;
+      }) => Promise<void>;
+    };
+    if (typeof stub?.notifyRevision === "function") {
+      await stub.notifyRevision({
+        workspaceId,
+        sessionId,
+        vendorName: result.vendorName,
+        currency: result.currency,
+        cutoffDate: result.statementCutoffDate,
+        revision,
+        unexplainedDiffCents: result.balanceProof.unexplainedDiffCents,
+        unmatchedCount: result.unmatched.length,
+      });
+    }
+  } catch {
+    // Recoverable: browser also syncs via GET /api/v1/sessions/:sessionId on reconnect & focus
+  }
+}
+
+async function publishDisputePacket(
+  env: Env,
+  opts: {
+    workspaceId: string;
+    sessionId?: string;
+    revision?: number;
+    companyName: string;
+    contactEmail?: string;
+    result: ReconciliationResult;
+  }
+): Promise<DisputePacket> {
+  const wsStub = env.RECON_WORKSPACE.getByName(`ws:${opts.workspaceId}`);
+  const idemKey = opts.sessionId ? `${opts.sessionId}:${opts.revision ?? 1}` : undefined;
+  const existingToken =
+    idemKey && typeof wsStub.getDisputeLinkByIdemKey === "function"
+      ? await wsStub.getDisputeLinkByIdemKey(idemKey)
+      : null;
+
+  // Return existing immutable published packet unchanged so republishing never overwrites evidence (B4)
+  if (existingToken) {
+    const existingDispute = await env.RECON_WORKSPACE.getByName(`dispute:${existingToken}`).getDisputePacket(existingToken);
+    if (existingDispute) return existingDispute;
+  }
+
+  const shareToken = existingToken || generateSecureHexToken("cr", 14);
+
+  const packet = buildDisputePacketFromResult({
+    shareToken,
+    workspaceId: opts.workspaceId,
+    sessionId: opts.sessionId,
+    companyName: opts.companyName || "Accounts Payable Team",
+    contactEmail: opts.contactEmail,
+    result: opts.result,
+  });
+
+  // Authoritative write to dispute:<shareToken> first, then record reference in ws:<workspaceId>
+  const disputeStub = env.RECON_WORKSPACE.getByName(`dispute:${shareToken}`);
+  await disputeStub.saveDisputePacket(packet);
+  await wsStub.saveDisputePacket(packet);
+  if (idemKey && !existingToken && typeof wsStub.saveDisputeLink === "function") {
+    await wsStub.saveDisputeLink(idemKey, shareToken);
+  }
+  return packet;
 }
 
 async function computeStatementFingerprint(
@@ -227,8 +433,13 @@ const router = {
       return jsonResponse({ ok: false, error: "Use POST." }, 405, { Allow: "POST" });
     }
     // HEAD is dispatched as GET. Keep API and MCP writes on the original host.
-    if (method === "GET" && url.hostname === "clearrecon.preps.in") {
-      return Response.redirect(CLEARRECON_CANONICAL_ORIGIN + pathname + url.search, 301);
+    if (url.hostname === "clearrecon.preps.in") {
+      if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        return jsonResponse({ ok: false, error: "Connect WebSockets to canonical host." }, 403);
+      }
+      if (method === "GET") {
+        return Response.redirect(CLEARRECON_CANONICAL_ORIGIN + pathname + url.search, 301);
+      }
     }
 
     if (pathname === "/api/price-feedback") return priceFeedback(request);
@@ -243,9 +454,9 @@ const router = {
     );
     const capture = runCapture(request, env, ctx, pathname);
     const report = (event: OpsEventPayload) => emitOps(ctx, request, event);
-    const workspaceId = sanitizeWorkspaceId(
-      request.headers.get("X-Workspace-Id") || url.searchParams.get("workspaceId")
-    );
+    const cred = extractWorkspaceCredential(request);
+    const rawWsId = request.headers.get("X-Workspace-Id") || url.searchParams.get("workspaceId") || cred.cookieWorkspaceId;
+    const workspaceId = sanitizeWorkspaceId(rawWsId);
 
     const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
     const verifyBearer = async () => {
@@ -253,13 +464,59 @@ const router = {
       return checkLicense(env, bearer).catch(() => undefined);
     };
 
+    const loggedPath = pathname.startsWith("/agents/") ? "/agents/[redacted]" : pathname;
     console.log(
       JSON.stringify({
         message: "incoming_request",
         method: request.method,
-        path: pathname,
+        path: loggedPath,
       })
     );
+
+    // =====================================================================
+    // RESTRICTED AGENT ROUTING (/agents/recon-agent/<ws--...--sess--...>)
+    // Only RECON_AGENT is exposed (NEVER RECON_WORKSPACE!)
+    // =====================================================================
+    if (pathname.startsWith("/agents/")) {
+      if (!env.RECON_AGENT) {
+        return jsonResponse({ ok: false, error: "Reconciliation assistant unavailable." }, 503);
+      }
+      const authorizeAgent = async (req: Request): Promise<Response | undefined> => {
+        const isWsUpgrade = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
+        if (!isTrustedBrowserOrigin(req, url, publicBaseUrl, isWsUpgrade)) {
+          return jsonResponse({ ok: false, error: "Untrusted or missing origin." }, 403);
+        }
+        const parts = new URL(req.url).pathname.split("/").filter(Boolean);
+        // Expected: ["agents", "recon-agent", "<instanceName>", ...]
+        if (parts[1] !== "recon-agent" || !parts[2]) {
+          return jsonResponse({ ok: false, error: "Invalid agent route." }, 404);
+        }
+        const parsed = parseReconAgentName(decodeURIComponent(parts[2]));
+        if (!parsed) {
+          return jsonResponse({ ok: false, error: "Invalid agent session identifier." }, 400);
+        }
+        const auth = await verifyWorkspaceAccess(req, env, parsed.workspaceId, url, publicBaseUrl);
+        if (!auth.ok) {
+          return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        }
+        const sess = await env.RECON_WORKSPACE.getByName(`ws:${parsed.workspaceId}`).getSession(parsed.sessionId);
+        if (!sess) {
+          return jsonResponse({ ok: false, error: "Reconciliation session not found." }, 404);
+        }
+        return undefined;
+      };
+
+      const agentResp = await routeAgentRequest(
+        request,
+        { RECON_AGENT: env.RECON_AGENT } as unknown as Env,
+        {
+          onBeforeConnect: async (req) => authorizeAgent(req),
+          onBeforeRequest: async (req) => authorizeAgent(req),
+        }
+      );
+      if (agentResp) return agentResp;
+      return jsonResponse({ ok: false, error: "Agent route not found." }, 404);
+    }
 
     try {
       // =====================================================================
@@ -341,12 +598,29 @@ const router = {
         }
         if (method === "POST") {
           const mcpOut = await handleClearReconMcpPost(request, env, report, async (input, isDemo) => {
+            // Enforce workspace isolation on /mcp tool execution so unauthorized MCP calls cannot touch a claimed browser workspace (B5)
+            const mcpAuth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+            if (!mcpAuth.ok) {
+              return { allowed: false, error: mcpAuth.error };
+            }
             const license = await verifyBearer();
             if (request.headers.has("authorization") && !license) {
               return { allowed: false, error: license === undefined ? "Polar unavailable." : "Invalid or expired Polar license." };
             }
             const { statementLines, ledgerLines, vendorName } = input;
-            const statementFingerprint = await computeStatementFingerprint(vendorName, statementLines.length ? statementLines : ledgerLines);
+            const canonicalCutoff =
+              input.result.cutoffProvenance === "PROVISIONAL"
+                ? undefined
+                : input.result.statementCutoffDate;
+            const statementFingerprint = await computeFullSourceFingerprint({
+              vendorName,
+              currency: input.result.currency,
+              statementCutoffDate: canonicalCutoff,
+              statementOpeningCents: input.result.balanceProof.statementOpeningCents,
+              ledgerOpeningCents: input.result.balanceProof.ledgerOpeningCents,
+              statementLines,
+              ledgerLines,
+            });
             return env.RECON_WORKSPACE.getByName("ws:" + workspaceId).consumeStatement({
               workspaceId, statementFingerprint, isDemo, licensed: Boolean(license),
             });
@@ -454,10 +728,182 @@ const router = {
         return handleLeadRequest(request, env, ctx, CORS_HEADERS);
       }
 
+      if (method === "POST" && pathname === "/api/v1/workspace/init") {
+        if (!isTrustedBrowserOrigin(request, url, publicBaseUrl)) {
+          return jsonResponse({ ok: false, error: "Untrusted origin." }, 403);
+        }
+        // If caller already holds a valid workspace cookie, verify and reuse it without re-minting
+        if (cred.cookieWorkspaceId && cred.token) {
+          const existingStub = env.RECON_WORKSPACE.getByName(`ws:${cred.cookieWorkspaceId}`);
+          const check = await existingStub.verifyAuthTokenHash(cred.cookieWorkspaceId, await sha256Hex(cred.token));
+          if (check.claimed && check.allowed) {
+            const status = await existingStub.getStatus(cred.cookieWorkspaceId);
+            return jsonResponse({ ok: true, workspaceId: cred.cookieWorkspaceId, ...status });
+          }
+        }
+        const newWorkspaceId = generateSecureHexToken("ws", 12);
+        const newToken = generateSecureHexToken("tok", 24);
+        const tokenHash = await sha256Hex(newToken);
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${newWorkspaceId}`);
+        const claimed = await wsStub.claimWorkspaceAuth(newWorkspaceId, tokenHash);
+        if (!claimed.ok) {
+          return jsonResponse({ ok: false, error: "Could not initialize workspace." }, 403);
+        }
+        const status = await wsStub.getStatus(newWorkspaceId);
+        const isHttps = url.protocol === "https:";
+        const cookieName = isHttps ? "__Host-cr_ws" : "cr_ws";
+        const cookieAttrs = isHttps
+          ? `${cookieName}=${newWorkspaceId}.${newToken}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`
+          : `${cookieName}=${newWorkspaceId}.${newToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+        // Never return raw auth token in JS-readable response body!
+        return jsonResponse(
+          { ok: true, workspaceId: newWorkspaceId, ...status },
+          200,
+          { "Set-Cookie": cookieAttrs, "Cache-Control": "no-store" }
+        );
+      }
+
       if (method === "GET" && pathname === "/api/v1/workspace") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const status = await wsStub.getStatus(workspaceId);
         return jsonResponse({ ok: true, workspaceId, ...status });
+      }
+
+      const sessionMatch = pathname.match(/^\/api\/v1\/sessions\/([a-zA-Z0-9_-]{6,64})$/);
+      if (method === "GET" && sessionMatch) {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        const sessionId = sessionMatch[1];
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const snap = await wsStub.getSessionSnapshot(workspaceId, sessionId);
+        if (!snap.ok || !snap.session) {
+          return jsonResponse({ ok: false, error: "Reconciliation session not found." }, 404);
+        }
+        return jsonResponse({
+          ok: true,
+          workspaceId,
+          sessionId: snap.session.id,
+          revision: snap.revision,
+          result: snap.session.result,
+          overrides: snap.session.overrides ?? [],
+          pendingActions: snap.pendingActions ?? [],
+          auditEvents: snap.auditEvents ?? [],
+          vendorRules: snap.vendorRules,
+          entitlement: snap.entitlement,
+        });
+      }
+
+      const actionMatch = pathname.match(/^\/api\/v1\/sessions\/([a-zA-Z0-9_-]{6,64})\/actions\/([a-zA-Z0-9_-]{6,64})\/(confirm|cancel)$/);
+      if (method === "POST" && actionMatch) {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        const [, sessionId, actionId, verb] = actionMatch;
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        if (verb === "cancel") {
+          const cancelled = await wsStub.cancelPendingAction(sessionId, actionId);
+          return jsonResponse({ ok: cancelled.ok, sessionId, actionId, status: "CANCELLED" }, cancelled.ok ? 200 : 404);
+        }
+        let body: { expectedRevision?: number; payloadHash?: string; idempotencyKey?: string };
+        try {
+          body = JSON.parse(await readBoundedText(request, 16_384));
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid confirmation payload." }, 400);
+        }
+        if (typeof body.expectedRevision !== "number" || typeof body.payloadHash !== "string" || !body.payloadHash) {
+          return jsonResponse({ ok: false, error: "expectedRevision and payloadHash are required." }, 400);
+        }
+        const confirmed = await wsStub.confirmPendingAction({
+          workspaceId,
+          sessionId,
+          actionId,
+          expectedRevision: body.expectedRevision,
+          payloadHash: body.payloadHash,
+          actor: workspaceId,
+          idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
+        });
+        if (!confirmed.ok) {
+          return jsonResponse({ ok: false, error: confirmed.error }, confirmed.status ?? 409);
+        }
+        let shareUrl: string | undefined;
+        if (confirmed.disputePacket) {
+          const disputeStub = env.RECON_WORKSPACE.getByName(`dispute:${confirmed.disputePacket.shareToken}`);
+          await disputeStub.saveDisputePacket(confirmed.disputePacket);
+          shareUrl = `${publicBaseUrl}/dispute/${confirmed.disputePacket.shareToken}`;
+        }
+        if (confirmed.result && confirmed.revision) {
+          ctx.waitUntil(notifyAgentRevision(env, workspaceId, sessionId, confirmed.revision, confirmed.result));
+        }
+        return jsonResponse({
+          ok: true,
+          workspaceId,
+          sessionId,
+          revision: confirmed.revision,
+          result: confirmed.result,
+          overrides: confirmed.overrides,
+          vendorRules: confirmed.vendorRules,
+          auditEvents: confirmed.auditEvents,
+          shareUrl,
+        });
+      }
+
+      if (method === "POST" && pathname === "/api/v1/import-file") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        const contentLen = Number.parseInt(request.headers.get("content-length") || "0", 10);
+        if (Number.isFinite(contentLen) && contentLen > 2 * 1024 * 1024) {
+          return jsonResponse({ ok: false, error: "Uploaded file exceeds 2 MB limit." }, 413);
+        }
+        const buf = new Uint8Array(await request.arrayBuffer());
+        if (buf.byteLength > 2 * 1024 * 1024) {
+          return jsonResponse({ ok: false, error: "Uploaded file exceeds 2 MB limit." }, 413);
+        }
+        const sheetName = url.searchParams.get("sheet") || undefined;
+        const importCurrency = (url.searchParams.get("currency") || "USD").trim().toUpperCase();
+        const parsed = parseXlsxBuffer(buf, { sheetName });
+        // Persist server-side provenance for XLSX imports (H5)
+        let importId: string | undefined;
+        let openingBalanceCents = 0;
+        let extractedClosingBalanceCents: number | undefined;
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        if (typeof wsStub.saveSourceImport === "function") {
+          try {
+            const stmtProbe = parseStatementCsv(parsed.csvText, importCurrency);
+            if (stmtProbe.lines.length > 0) {
+              importId = generateSecureHexToken("imp", 10);
+              openingBalanceCents = stmtProbe.openingBalanceCents;
+              extractedClosingBalanceCents = stmtProbe.extractedClosingBalanceCents;
+              const linesFingerprint = await computeLinesFingerprint(stmtProbe.lines);
+              const hasIncomplete = Boolean(
+                stmtProbe.hasIncompleteControlTotals ||
+                  stmtProbe.warnings.some((w) => /incomplete|conflicting|unparseable|truncat/i.test(w))
+              );
+              await wsStub.saveSourceImport({
+                importId,
+                workspaceId,
+                openingBalanceCents,
+                extractedClosingBalanceCents,
+                linesFingerprint,
+                hasIncompleteWarnings: hasIncomplete,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          } catch {
+            // Workbook may be a ledger export rather than a statement; still return csvText cleanly
+          }
+        }
+        return jsonResponse({
+          ok: true,
+          importId,
+          openingBalanceCents,
+          extractedClosingBalanceCents,
+          sheetName: parsed.sheetName,
+          availableSheets: parsed.availableSheets,
+          rowCount: parsed.rows.length,
+          csvText: parsed.csvText,
+          warnings: parsed.warnings,
+        });
       }
 
       if (pathname === "/api/v1/entitlement") {
@@ -469,6 +915,8 @@ const router = {
       }
 
       if (method === "POST" && pathname === "/api/v1/billing/activate-license") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         let body: { licenseKey?: unknown; receiptId?: unknown; email?: unknown };
         try {
           body = JSON.parse(await readBoundedText(request, 4096));
@@ -562,23 +1010,64 @@ const router = {
           );
         }
 
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+
         const { rawText, defaultCurrency } = parsedExtract;
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-        const budget = await wsStub.checkAiBudget(workspaceId, 1500);
+        const hasReserve = typeof wsStub.reserveAiTokens === "function";
+        const extractReserve = estimateExtractionReservationTokens(rawText);
+        const legacyBudget = hasReserve ? null : await wsStub.checkAiBudget(workspaceId, extractReserve);
+        const reservation = hasReserve
+          ? await wsStub.reserveAiTokens(workspaceId, extractReserve)
+          : { ok: Boolean(legacyBudget?.allowed), reservationId: "" };
 
-        const extracted = await extractUnstructuredStatement({
-          rawText,
-          defaultCurrency,
-          ai: env.AI,
-          allowAi: budget.allowed,
-        });
+        let extracted;
+        let settledTokens = 0;
+        try {
+          extracted = await extractUnstructuredStatement({
+            rawText,
+            defaultCurrency,
+            ai: env.AI,
+            allowAi: reservation.ok,
+          });
+          settledTokens = extracted.tokensUsed;
+        } finally {
+          if (hasReserve && reservation.ok && "reservationId" in reservation && reservation.reservationId) {
+            await wsStub.settleAiTokens(reservation.reservationId, workspaceId, settledTokens);
+          }
+        }
 
-        const entitlement =
-          extracted.tokensUsed > 0
+        const entitlement = hasReserve
+          ? (await wsStub.getStatus(workspaceId)).entitlement
+          : extracted.tokensUsed > 0
             ? await wsStub.recordAiUsage(workspaceId, extracted.tokensUsed)
-            : budget.entitlement;
+            : legacyBudget
+              ? legacyBudget.entitlement
+              : (await wsStub.getStatus(workspaceId)).entitlement;
 
-        const verified = extracted.lines.length > 0 && extracted.balanceEquationVerified;
+        if (extracted.lines.length > 0 && typeof wsStub.saveSourceImport === "function") {
+          const importId = generateSecureHexToken("imp", 10);
+          const linesFingerprint = await computeLinesFingerprint(extracted.lines);
+          await wsStub.saveSourceImport({
+            importId,
+            workspaceId,
+            openingBalanceCents: extracted.openingBalanceCents,
+            extractedClosingBalanceCents: extracted.extractedClosingBalanceCents,
+            extractedCutoffDate: extracted.statementCutoffDate,
+            linesFingerprint,
+            hasIncompleteWarnings:
+              extracted.sourceVerificationStatus === "INCOMPLETE" ||
+              extracted.warnings.some((w) => /truncat|incomplete|unparsed|failed/i.test(w)),
+            createdAt: new Date().toISOString(),
+          });
+          extracted.importId = importId;
+        }
+
+        const verified =
+          extracted.lines.length > 0 &&
+          extracted.sourceVerificationStatus !== "MISMATCH" &&
+          extracted.sourceVerificationStatus !== "INCOMPLETE";
         if (!verified) {
           emitOps(ctx, request, {
             app: OPS_APP,
@@ -626,6 +1115,8 @@ const router = {
         if (!parsedReq.ok) {
           return invalidReconciliation(parsedReq.error);
         }
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         let normalized;
         try {
           normalized = normalizeReconciliationArgs(unwrapToolArgs(parsedReq.rawObj));
@@ -680,19 +1171,31 @@ const router = {
             // Fallback to unstructured extractor if raw text was pasted into CSV field
             if (statementLines.length === 0) {
               const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-              const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
-              const ext = await extractUnstructuredStatement({
-                rawText: body.statementCsv,
-                defaultCurrency: currency,
-                ai: env.AI,
-                allowAi: budget.allowed,
-              });
+              const hasRes = typeof wsStubForAi.reserveAiTokens === "function";
+              const fallbackReserve = estimateExtractionReservationTokens(body.statementCsv);
+              const resv = hasRes
+                ? await wsStubForAi.reserveAiTokens(workspaceId, fallbackReserve)
+                : { ok: (await wsStubForAi.checkAiBudget(workspaceId, fallbackReserve)).allowed, reservationId: "" };
+              let ext;
+              let used = 0;
+              try {
+                ext = await extractUnstructuredStatement({
+                  rawText: body.statementCsv,
+                  defaultCurrency: currency,
+                  ai: env.AI,
+                  allowAi: resv.ok,
+                });
+                used = ext.tokensUsed;
+              } finally {
+                if (hasRes && resv.ok && "reservationId" in resv && resv.reservationId) {
+                  ctx.waitUntil(wsStubForAi.settleAiTokens(resv.reservationId, workspaceId, used));
+                } else if (!hasRes && used > 0) {
+                  ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, used));
+                }
+              }
               statementLines = ext.lines;
               if (!hasExplicitStmtOpening) {
                 statementOpeningCents = ext.openingBalanceCents;
-              }
-              if (ext.tokensUsed > 0) {
-                ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
               }
             }
           } else if (
@@ -700,26 +1203,39 @@ const router = {
             body.statementRawText.trim() !== ""
           ) {
             const wsStubForAi = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-            const budget = await wsStubForAi.checkAiBudget(workspaceId, 1500);
-            const ext = await extractUnstructuredStatement({
-              rawText: body.statementRawText,
-              defaultCurrency: currency,
-              ai: env.AI,
-              allowAi: budget.allowed,
-            });
+            const hasRes = typeof wsStubForAi.reserveAiTokens === "function";
+            const rawReserve = estimateExtractionReservationTokens(body.statementRawText);
+            const resv = hasRes
+              ? await wsStubForAi.reserveAiTokens(workspaceId, rawReserve)
+              : { ok: (await wsStubForAi.checkAiBudget(workspaceId, rawReserve)).allowed, reservationId: "" };
+            let ext;
+            let used = 0;
+            try {
+              ext = await extractUnstructuredStatement({
+                rawText: body.statementRawText,
+                defaultCurrency: currency,
+                ai: env.AI,
+                allowAi: resv.ok,
+              });
+              used = ext.tokensUsed;
+            } finally {
+              if (hasRes && resv.ok && "reservationId" in resv && resv.reservationId) {
+                ctx.waitUntil(wsStubForAi.settleAiTokens(resv.reservationId, workspaceId, used));
+              } else if (!hasRes && used > 0) {
+                ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, used));
+              }
+            }
             statementLines = ext.lines;
             if (!hasExplicitStmtOpening) {
               statementOpeningCents = ext.openingBalanceCents;
-            }
-            if (ext.tokensUsed > 0) {
-              ctx.waitUntil(wsStubForAi.recordAiUsage(workspaceId, ext.tokensUsed));
             }
           }
 
           if (Array.isArray(body.ledgerLines) && body.ledgerLines.length > 0) {
             ledgerLines = normalizeJsonLedgerLines(body.ledgerLines, currency);
           } else if (typeof body.ledgerCsv === "string" && body.ledgerCsv.trim() !== "") {
-            const parsedLed = parseLedgerInput(body.ledgerCsv, forceLedgerFormat, currency);
+            const requestedVendor = typeof body.vendorName === "string" ? body.vendorName.trim() : undefined;
+            const parsedLed = parseLedgerInput(body.ledgerCsv, forceLedgerFormat, currency, requestedVendor);
             ledgerLines = parsedLed.lines;
             detectedLedgerFormat = parsedLed.format;
             if (!hasExplicitLedOpening) {
@@ -745,10 +1261,12 @@ const router = {
           return invalidReconciliation('No valid supplier statement or AP ledger lines were provided. Paste CSV/TSV data or provide statementLines and ledgerLines arrays. Example: {"isSample":true,"statementLines":[{"reference":"INV-1001","amount":"1250.00"}],"ledgerLines":[{"reference":"INV-1001","amount":"1250.00"}]}');
         }
 
+        const distinctLedVendors = new Set(
+          ledgerLines.map((l) => (l.vendorName || "").trim()).filter(Boolean)
+        );
         const vendorName =
           (typeof body.vendorName === "string" && body.vendorName.trim()) ||
-          ledgerLines.find((l) => l.vendorName)?.vendorName ||
-          "Supplier";
+          (distinctLedVendors.size === 1 ? [...distinctLedVendors][0] : "Supplier");
         const isBuiltInDemo =
           body.isDemo === true &&
           !body.statementLines?.length && !body.ledgerLines?.length &&
@@ -763,21 +1281,109 @@ const router = {
             license === undefined ? 503 : 401);
         }
         const fingerprint = await computeStatementFingerprint(vendorName, statementLines.length ? statementLines : ledgerLines);
+        const effectiveCurrency =
+          typeof body.currency === "string" && body.currency.trim()
+            ? currency
+            : statementLines[0]?.currency ?? ledgerLines[0]?.currency ?? currency;
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+
+        // Compute server-verified SourceVerification & CutoffProvenance from persisted importId provenance
+        const rawObj = parsedReq.rawObj as Record<string, unknown>;
+        const importId = typeof rawObj.importId === "string" && rawObj.importId.trim() ? rawObj.importId.trim() : undefined;
+        let sourceVerification: SourceVerification | undefined;
+        let effectiveCutoffDate = typeof body.statementCutoffDate === "string" && body.statementCutoffDate.trim()
+          ? body.statementCutoffDate.trim()
+          : undefined;
+        let cutoffProvenance: CutoffProvenance | undefined = effectiveCutoffDate ? "USER_CONFIRMED" : undefined;
+
+        const computedStmtClosing =
+          statementOpeningCents + statementLines.reduce((acc, s) => acc + s.payableDeltaCents, 0);
+
+        if (importId && typeof wsStub.getSourceImport === "function") {
+          const imp = await wsStub.getSourceImport(importId);
+          if (!imp || imp.workspaceId !== workspaceId) {
+            return jsonResponse(
+              { ok: false, error: "Invalid or unknown importId for this workspace." },
+              400
+            );
+          }
+          const openingEditedAfterExtraction =
+            hasExplicitStmtOpening && statementOpeningCents !== imp.openingBalanceCents;
+          if (!hasExplicitStmtOpening) statementOpeningCents = imp.openingBalanceCents;
+          if (!effectiveCutoffDate && imp.extractedCutoffDate) {
+            effectiveCutoffDate = imp.extractedCutoffDate;
+            cutoffProvenance = "EXTRACTED";
+          }
+          const currentLinesFp = await computeLinesFingerprint(statementLines);
+          const recomputedClosing =
+            statementOpeningCents + statementLines.reduce((acc, s) => acc + s.payableDeltaCents, 0);
+          const disc =
+            imp.extractedClosingBalanceCents !== undefined
+              ? imp.extractedClosingBalanceCents - recomputedClosing
+              : 0;
+          let status: SourceVerification["status"];
+          if (imp.hasIncompleteWarnings) status = "INCOMPLETE";
+          else if (currentLinesFp !== imp.linesFingerprint || openingEditedAfterExtraction) status = "EDITED_AFTER_EXTRACTION";
+          else if (imp.extractedClosingBalanceCents === undefined) status = "NO_SOURCE_CLOSING";
+          else if (disc !== 0) status = "MISMATCH";
+          else status = "VERIFIED";
+
+          sourceVerification = {
+            status,
+            sourceClosingVerified: status === "VERIFIED",
+            importId,
+            openingBalanceCents: statementOpeningCents,
+            extractedClosingBalanceCents: imp.extractedClosingBalanceCents,
+            computedClosingBalanceCents: recomputedClosing,
+            discrepancyCents: disc,
+          };
+        } else if (typeof rawObj.statementClosingCents === "number" && Number.isFinite(rawObj.statementClosingCents)) {
+          const userClosing = Math.trunc(rawObj.statementClosingCents);
+          sourceVerification = {
+            status: "USER_ASSERTED",
+            sourceClosingVerified: false,
+            openingBalanceCents: statementOpeningCents,
+            extractedClosingBalanceCents: userClosing,
+            computedClosingBalanceCents: computedStmtClosing,
+            discrepancyCents: userClosing - computedStmtClosing,
+            notes: "Closing balance supplied manually without server-verified extraction provenance.",
+          };
+        } else {
+          sourceVerification = {
+            status: "NO_SOURCE_CLOSING",
+            sourceClosingVerified: false,
+            openingBalanceCents: statementOpeningCents,
+            computedClosingBalanceCents: computedStmtClosing,
+            discrepancyCents: 0,
+          };
+        }
+
+        const sourceFingerprint = await computeFullSourceFingerprint({
+          vendorName,
+          currency: effectiveCurrency,
+          statementCutoffDate: effectiveCutoffDate,
+          statementOpeningCents,
+          ledgerOpeningCents,
+          extractedClosingBalanceCents: sourceVerification?.extractedClosingBalanceCents,
+          statementLines,
+          ledgerLines,
+        });
+
         const rpcRes = await wsStub.runReconciliation({
           workspaceId,
           sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
           vendorName,
-          currency: typeof body.currency === "string" && body.currency.trim()
-            ? currency : statementLines[0]?.currency ?? ledgerLines[0]?.currency ?? currency,
-          statementCutoffDate:
-            typeof body.statementCutoffDate === "string" ? body.statementCutoffDate : undefined,
+          currency: effectiveCurrency,
+          statementCutoffDate: effectiveCutoffDate,
+          cutoffProvenance,
           statementOpeningCents,
           ledgerOpeningCents,
           detectedLedgerFormat,
+          sourceVerification,
           statementLines,
           ledgerLines,
-          statementFingerprint: fingerprint,
+          statementFingerprint: sourceFingerprint,
+          sourceFingerprint,
           licensed: Boolean(license),
           isDemo: isBuiltInDemo,
           warnings,
@@ -816,10 +1422,13 @@ const router = {
           });
         }
 
+        ctx.waitUntil(notifyAgentRevision(env, workspaceId, rpcRes.sessionId, rpcRes.revision, rpcRes.result));
+
         const response = jsonResponse({
           ok: true,
           workspaceId,
           sessionId: rpcRes.sessionId,
+          revision: rpcRes.revision,
           result: rpcRes.result,
           entitlement: rpcRes.entitlement,
           vendorRules: rpcRes.vendorRules,
@@ -835,6 +1444,8 @@ const router = {
       // POST /api/v1/chat (Interactive Exception Co-Pilot & Learned Vendor Rules)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/chat") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           sessionId?: string;
@@ -857,6 +1468,11 @@ const router = {
           sessionId: body.sessionId,
           message: body.message,
         });
+        if (chatRes.ok && chatRes.updatedResult) {
+          ctx.waitUntil(
+            notifyAgentRevision(env, workspaceId, body.sessionId, chatRes.revision ?? 1, chatRes.updatedResult)
+          );
+        }
 
         return jsonResponse({ workspaceId, ...chatRes }, chatRes.ok ? 200 : 404);
       }
@@ -865,6 +1481,8 @@ const router = {
       // POST /api/v1/rules & DELETE /api/v1/rules/:id
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/rules") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as LearnedRulePatch & { sessionId?: string };
         if (!body.vendorName?.trim()) {
@@ -872,13 +1490,22 @@ const router = {
         }
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const saved = await wsStub.upsertRuleAndRerun(workspaceId, body, body.sessionId);
+        if (body.sessionId && saved.updatedResult && saved.revision) {
+          ctx.waitUntil(notifyAgentRevision(env, workspaceId, body.sessionId, saved.revision, saved.updatedResult));
+        }
         return jsonResponse({ ok: true, workspaceId, ...saved });
       }
 
       const deleteRuleMatch = pathname.match(/^\/api\/v1\/rules\/([a-zA-Z0-9_-]+)$/);
       if (method === "DELETE" && deleteRuleMatch) {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        const sessionId = url.searchParams.get("sessionId") || undefined;
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
-        const afterDelete = await wsStub.deleteRule(workspaceId, deleteRuleMatch[1]);
+        const afterDelete = await wsStub.deleteRule(workspaceId, deleteRuleMatch[1], sessionId);
+        if (sessionId && afterDelete.updatedResult && afterDelete.revision) {
+          ctx.waitUntil(notifyAgentRevision(env, workspaceId, sessionId, afterDelete.revision, afterDelete.updatedResult));
+        }
         return jsonResponse({ ok: true, workspaceId, ...afterDelete });
       }
 
@@ -886,6 +1513,8 @@ const router = {
       // POST /api/v1/disputes & POST /api/v1/disputes/:token/respond
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/disputes") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           sessionId?: string;
@@ -898,9 +1527,22 @@ const router = {
           ledgerCsv?: string;
         };
 
+        if (body.sessionId && body.result) {
+          return jsonResponse({ ok: false, error: "Supply either sessionId or result, not both." }, 400);
+        }
+
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         let directResult = body.result;
+        let sessionRevision: number | undefined;
         let reconciledInput = false;
+
+        if (!directResult && body.sessionId) {
+          const sess = await wsStub.getSession(body.sessionId);
+          if (sess) {
+            directResult = sess.result;
+            sessionRevision = sess.revision ?? 1;
+          }
+        }
 
         // Allow 1-call dispute creation directly from statementCsv + ledgerCsv as well as sessionId
         if (!directResult && !body.sessionId && body.statementCsv && body.ledgerCsv) {
@@ -919,27 +1561,7 @@ const router = {
           });
         }
 
-        const shareToken = generateSecureHexToken("cr", 14);
-        let packet: DisputePacket | null = await wsStub.createDisputeFromSession({
-          shareToken,
-          workspaceId,
-          sessionId: body.sessionId,
-          companyName: body.companyName || "Accounts Payable Team",
-          contactEmail: body.contactEmail,
-          directResult,
-        });
-
-        if (!packet && directResult) {
-          packet = buildDisputePacketFromResult({
-            shareToken,
-            workspaceId,
-            companyName: body.companyName || "Accounts Payable Team",
-            contactEmail: body.contactEmail,
-            result: directResult,
-          });
-        }
-
-        if (!packet) {
+        if (!directResult) {
           return jsonResponse(
             {
               ok: false,
@@ -950,10 +1572,16 @@ const router = {
           );
         }
 
-        // Persist in dedicated dispute:<shareToken> DO atom so public GET /dispute/:shareToken routes in O(1)
-        const disputeStub = env.RECON_WORKSPACE.getByName(`dispute:${shareToken}`);
-        await disputeStub.saveDisputePacket(packet);
+        const packet = await publishDisputePacket(env, {
+          workspaceId,
+          sessionId: body.sessionId,
+          revision: sessionRevision,
+          companyName: body.companyName || "Accounts Payable Team",
+          contactEmail: body.contactEmail,
+          result: directResult,
+        });
 
+        const shareToken = packet.shareToken;
         const shareUrl = `${publicBaseUrl}/dispute/${shareToken}`;
         const response = jsonResponse({ ok: true, shareToken, shareUrl, packet });
         if (reconciledInput && directResult) {
@@ -1006,66 +1634,209 @@ const router = {
       }
 
       // =====================================================================
-      // POST /api/v1/export-csv (Xero / QuickBooks Online / Tally Adjustments)
+      // POST /api/v1/export-csv (Xero / QuickBooks Online / Tally / NetSuite Adjustments)
       // =====================================================================
       if (method === "POST" && pathname === "/api/v1/export-csv") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
         const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
         const rawBody = await readBoundedText(request);
         const body = JSON.parse(rawBody || "{}") as {
           sessionId?: string;
-          target?: CsvExportTarget;
+          target?: string;
+          mode?: CsvExportMode;
           result?: ReconciliationResult;
         };
+
+        const allowedTargets = new Set<CsvExportTarget>(["XERO", "QUICKBOOKS_ONLINE", "TALLY", "NETSUITE"]);
         const target: CsvExportTarget =
-          body.target === "QUICKBOOKS_ONLINE" || body.target === "TALLY" ? body.target : "XERO";
-
-        let redeemedCredit = false;
-        if (request.headers.has("authorization")) {
-          const license = await verifyBearer();
-          if (!license) return jsonResponse({ ok: false, error: "Could not validate Polar license." },
-            license === undefined ? 503 : 401);
-        } else if ((await wsStub.getStatus(workspaceId)).entitlement.plan !== "PRO") {
-          const creditSessionKey =
-            typeof body.sessionId === "string" && body.sessionId.trim()
-              ? body.sessionId.trim()
-              : "inline:" + (await computeStatementFingerprint(
-                  body.result?.vendorName || "Supplier",
-                  body.result?.unmatched?.map((u) => u.line) ?? []
-                ));
-          const redemption = await wsStub.redeemExportCredit(workspaceId, creditSessionKey);
-          if (!redemption.allowed) {
-            return jsonResponse({
-              ok: false,
-              error: "ERP CSV export requires a $19 One-Time Pack credit or ClearRecon Pro ($49/month).",
-              ...checkoutLinks,
-              upgrade: proUpgrade(env),
-            }, 402);
-          }
-          redeemedCredit = !redemption.alreadyRedeemedForSession;
+          body.target === undefined
+            ? "XERO"
+            : allowedTargets.has(body.target as CsvExportTarget)
+              ? (body.target as CsvExportTarget)
+              : ("" as CsvExportTarget);
+        if (!target) {
+          return jsonResponse(
+            { ok: false, error: "Unsupported export target. Use XERO, QUICKBOOKS_ONLINE, TALLY, or NETSUITE." },
+            400
+          );
         }
 
-        let result = body.result;
-        if (!result && body.sessionId) {
+        if (body.sessionId && body.result) {
+          return jsonResponse(
+            { ok: false, error: "Supply either sessionId or result, not both." },
+            400
+          );
+        }
+
+        // Resolve & validate canonical result BEFORE redeeming any credit (404 never burns a credit!)
+        let result: ReconciliationResult | undefined;
+        let expectedFingerprint: string | undefined;
+        let creditSessionKey = "";
+
+        if (body.sessionId) {
           const sess = await wsStub.getSession(body.sessionId);
-          result = sess?.result;
+          if (!sess) {
+            return jsonResponse({ ok: false, error: "Reconciliation session not found for CSV export." }, 404);
+          }
+          result = sess.result;
+          // Bind against the canonical session sourceFingerprint (H2)
+          expectedFingerprint =
+            sess.sourceFingerprint ||
+            (await computeStatementFingerprint(
+              sess.vendorName,
+              sess.statementLines.length ? sess.statementLines : sess.ledgerLines
+            ));
+          creditSessionKey = sess.id;
+        } else if (body.result) {
+          // Strip ALL client-supplied posting/rule authorization flags on inline results (B4)!
+          result = {
+            ...body.result,
+            matches: (body.result.matches ?? []).map((m) => ({
+              ...m,
+              approvedByOverride: undefined,
+              autoResolvedByRule: undefined,
+            })),
+            unmatched: (body.result.unmatched ?? []).map((u) => ({
+              ...u,
+              approvedForPosting: undefined,
+            })),
+          };
+          creditSessionKey =
+            "inline:" +
+            (await computeStatementFingerprint(
+              result.vendorName || "Supplier",
+              result.unmatched?.map((u) => u.line) ?? []
+            ));
         }
+
         if (!result) {
           return jsonResponse(
-            {
-              ok: false,
-              error: "Reconciliation session not found for CSV export.",
-            },
+            { ok: false, error: "Reconciliation session not found for CSV export." },
             404
           );
         }
 
-        const csv = exportAccountingCsv(result, target);
-        return new Response(csv, {
+        const mode: CsvExportMode = body.mode === "REVIEW" ? "REVIEW" : "POSTING";
+        let redeemedCredit = false;
+        if (mode === "POSTING") {
+          if (request.headers.has("authorization")) {
+            const license = await verifyBearer();
+            if (!license) return jsonResponse({ ok: false, error: "Could not validate Polar license." },
+              license === undefined ? 503 : 401);
+          } else if ((await wsStub.getStatus(workspaceId)).entitlement.plan !== "PRO") {
+            const redemption = await wsStub.redeemExportCredit(workspaceId, creditSessionKey, expectedFingerprint);
+            if (!redemption.allowed) {
+              return jsonResponse({
+                ok: false,
+                error: "ERP CSV export requires a $19 One-Time Pack credit or ClearRecon Pro ($49/month).",
+                ...checkoutLinks,
+                upgrade: proUpgrade(env),
+              }, 402);
+            }
+            redeemedCredit = !redemption.alreadyRedeemedForSession;
+          }
+        }
+
+        const exported = exportAccountingCsvDetailed(result, target, {
+          mode,
+          includeUnapprovedDrafts: false,
+        });
+        const suffix = mode === "REVIEW" ? "review-schedule" : `${target.toLowerCase()}-adjustments`;
+        return new Response(exported.csv, {
           status: 200,
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="clearrecon-${target.toLowerCase()}-adjustments.csv"`,
+            "Content-Disposition": `attachment; filename="clearrecon-${suffix}.csv"`,
             ...(redeemedCredit ? { "X-ClearRecon-Credit-Redeemed": "1" } : {}),
+            ...(exported.excludedCreditsCount > 0 ? { "X-ClearRecon-Excluded-Credits": String(exported.excludedCreditsCount) } : {}),
+            ...(exported.excludedUnapprovedCount > 0 ? { "X-ClearRecon-Excluded-Unapproved": String(exported.excludedUnapprovedCount) } : {}),
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      // =====================================================================
+      // POST /api/v1/export-workpaper (Formula-Live 4-Tab .xlsx Workpaper)
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/export-workpaper") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as { sessionId?: string };
+        if (!body.sessionId) {
+          return jsonResponse({ ok: false, error: "sessionId is required to export the Excel workpaper." }, 400);
+        }
+        const snap = await wsStub.getSessionSnapshot(workspaceId, body.sessionId);
+        if (!snap.ok || !snap.session) {
+          return jsonResponse({ ok: false, error: "Reconciliation session not found." }, 404);
+        }
+        const xlsxBytes = buildReconciliationWorkpaperXlsx(snap.session.result, {
+          revision: snap.revision,
+          auditEvents: snap.auditEvents,
+        });
+        const slug = snap.session.vendorName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "supplier";
+        return new Response(xlsxBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition": `attachment; filename="clearrecon-workpaper-${slug}-${snap.session.statementCutoffDate}.xlsx"`,
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      // =====================================================================
+      // POST /api/v1/export-inquiry-email (Supplier-Ready RFC-5322 .eml / JSON)
+      // =====================================================================
+      if (method === "POST" && pathname === "/api/v1/export-inquiry-email") {
+        const auth = await verifyWorkspaceAccess(request, env, workspaceId, url, publicBaseUrl);
+        if (!auth.ok) return jsonResponse({ ok: false, error: auth.error }, auth.status);
+        const wsStub = env.RECON_WORKSPACE.getByName(`ws:${workspaceId}`);
+        const rawBody = await readBoundedText(request);
+        const body = JSON.parse(rawBody || "{}") as {
+          sessionId?: string;
+          companyName?: string;
+          includeShareLink?: boolean;
+          format?: "eml" | "json";
+        };
+        if (!body.sessionId) {
+          return jsonResponse({ ok: false, error: "sessionId is required to build the supplier inquiry draft." }, 400);
+        }
+        const snap = await wsStub.getSessionSnapshot(workspaceId, body.sessionId);
+        if (!snap.ok || !snap.session) {
+          return jsonResponse({ ok: false, error: "Reconciliation session not found." }, 404);
+        }
+        let shareUrl: string | undefined;
+        if (body.includeShareLink !== false) {
+          const packet = await publishDisputePacket(env, {
+            workspaceId,
+            sessionId: snap.session.id,
+            revision: snap.revision,
+            companyName: body.companyName || "Accounts Payable Team",
+            result: snap.session.result,
+          });
+          shareUrl = `${publicBaseUrl}/dispute/${packet.shareToken}`;
+        }
+        const draft = buildSupplierInquiryEmail(snap.session.result, {
+          companyName: body.companyName || "Accounts Payable Team",
+          shareUrl,
+        });
+        if (body.format === "json") {
+          return jsonResponse({
+            ok: true,
+            subject: draft.subject,
+            plainText: draft.plainText,
+            filename: draft.filename,
+            shareUrl,
+          });
+        }
+        return new Response(draft.emlContent, {
+          status: 200,
+          headers: {
+            "Content-Type": "message/rfc822; charset=utf-8",
+            "Content-Disposition": `attachment; filename="${draft.filename}"`,
             ...CORS_HEADERS,
           },
         });

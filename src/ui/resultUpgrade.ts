@@ -227,9 +227,15 @@ export const resultUpgradeScript = `
       .format(result.balanceProof.targetGapCents / 100);
     const contextEl = document.getElementById('result-context');
     if (contextEl) {
+      const ready = Boolean(result.summary?.readyForSignOff);
+      const hasGap = result.balanceProof.targetGapCents !== 0;
+      const tailMsg = count
+        ? 'Share the exceptions with your vendor or reconcile the rest of your monthly statements.'
+        : ready && !hasGap
+          ? 'Your statement is balanced and ready for sign-off.'
+          : 'Review the source verification status and opening/closing balance gap before sign-off.';
       contextEl.textContent =
-        count + (count === 1 ? ' discrepancy' : ' discrepancies') + ' · ' + gap + ' closing balance gap. ' +
-        (count ? 'Share the exceptions with your vendor or reconcile the rest of your monthly statements.' : 'Your statement is balanced.');
+        count + (count === 1 ? ' discrepancy' : ' discrepancies') + ' · ' + gap + ' closing balance gap. ' + tailMsg;
     }
     const leadCurrencyEl = proPanel.querySelector('#lead-currency');
     if (leadCurrencyEl && ['USD', 'EUR', 'GBP', 'CAD'].includes(result.currency)) {

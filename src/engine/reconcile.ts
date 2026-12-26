@@ -1,13 +1,28 @@
+import { normalizeVendorKey } from "../ai/copilot";
 import { formatCents, formatPlainDecimal } from "./money";
-import { damerauLevenshtein, daysBetween, isFuzzyRefMatch, normalizeInvoiceRef } from "./normalize";
+import {
+  computeCanonicalMatchKey,
+  damerauLevenshtein,
+  daysBetween,
+  isFuzzyRefMatch,
+  isSyntheticRef,
+  isUsableDate,
+  normalizeInvoiceRef,
+  signedDaysDiff,
+  stableShortHash,
+} from "./normalize";
 import type {
   ApLedgerLine,
   BalanceProof,
+  CsvExportMode,
   CsvExportTarget,
+  CutoffProvenance,
   DiscrepancyKind,
   LedgerSourceFormat,
   MatchGroup,
+  ReconciliationOverride,
   ReconciliationResult,
+  SourceVerification,
   SupplierStatementLine,
   UnmatchedItem,
   VendorRule,
@@ -17,21 +32,62 @@ export interface ReconcileInput {
   vendorName: string;
   currency?: string;
   statementCutoffDate?: string;
+  cutoffProvenance?: CutoffProvenance;
   statementOpeningCents?: number;
   ledgerOpeningCents?: number;
   detectedLedgerFormat?: LedgerSourceFormat;
+  sourceVerification?: SourceVerification;
   statementLines: SupplierStatementLine[];
   ledgerLines: ApLedgerLine[];
   vendorRule?: VendorRule;
+  overrides?: ReconciliationOverride[];
   warnings?: string[];
 }
 
-function ensureNormalizedStmt(line: SupplierStatementLine, idx: number): SupplierStatementLine {
+export type SubsetResult<T> =
+  | { status: "UNIQUE"; items: T[] }
+  | { status: "AMBIGUOUS" }
+  | { status: "INCOMPLETE" }
+  | { status: "NONE" };
+
+const MAX_SUBSET_OPS = 25_000;
+const MAX_SUBSET_CANDIDATES = 22;
+
+function assignUniqueStableIds<T extends { id?: string; date: string; reference: string; type: string; payableDeltaCents: number }>(
+  prefix: "s" | "l",
+  lines: T[]
+): string[] {
+  const seenExplicit = new Set<string>();
+  const occMap = new Map<string, number>();
+  return lines.map((line) => {
+    const rawId = (line.id || "").trim();
+    const isGenericPositional = !rawId || /^(?:stmt|led)-\d+$/i.test(rawId);
+    if (!isGenericPositional && !seenExplicit.has(rawId)) {
+      seenExplicit.add(rawId);
+      return rawId;
+    }
+    const contentKey = `${line.date}|${normalizeInvoiceRef(line.reference)}|${line.type}|${line.payableDeltaCents}`;
+    const occ = (occMap.get(contentKey) ?? 0) + 1;
+    occMap.set(contentKey, occ);
+    const id = `${prefix}_${stableShortHash(contentKey)}_${occ}`;
+    seenExplicit.add(id);
+    return id;
+  });
+}
+
+function ensureNormalizedStmt(line: SupplierStatementLine, id: string): SupplierStatementLine {
   const amountCents = Math.abs(Math.trunc(line.amountCents));
-  const payableDeltaCents = line.type === "INVOICE" ? amountCents : -amountCents;
+  const payableDeltaCents =
+    line.isReversal && line.type === "PAYMENT"
+      ? amountCents
+      : typeof line.payableDeltaCents === "number" && Number.isInteger(line.payableDeltaCents) && Math.abs(line.payableDeltaCents) === amountCents
+        ? line.payableDeltaCents
+        : line.type === "INVOICE"
+          ? amountCents
+          : -amountCents;
   return {
     ...line,
-    id: line.id || `stmt-${idx + 1}`,
+    id,
     amountCents,
     payableDeltaCents,
     normalizedRef: line.normalizedRef || normalizeInvoiceRef(line.reference),
@@ -39,17 +95,46 @@ function ensureNormalizedStmt(line: SupplierStatementLine, idx: number): Supplie
   };
 }
 
-function ensureNormalizedLedger(line: ApLedgerLine, idx: number): ApLedgerLine {
+function ensureNormalizedLedger(line: ApLedgerLine, id: string): ApLedgerLine {
   const amountCents = Math.abs(Math.trunc(line.amountCents));
-  const payableDeltaCents = line.type === "INVOICE" ? amountCents : -amountCents;
+  const payableDeltaCents =
+    line.isReversal && line.type === "PAYMENT"
+      ? amountCents
+      : typeof line.payableDeltaCents === "number" && Number.isInteger(line.payableDeltaCents) && Math.abs(line.payableDeltaCents) === amountCents
+        ? line.payableDeltaCents
+        : line.type === "INVOICE"
+          ? amountCents
+          : -amountCents;
   return {
     ...line,
-    id: line.id || `led-${idx + 1}`,
+    id,
     amountCents,
     payableDeltaCents,
     normalizedRef: line.normalizedRef || normalizeInvoiceRef(line.reference),
     currency: (line.currency || "USD").toUpperCase(),
   };
+}
+
+export function canonicalizeStatementLines(lines: SupplierStatementLine[]): SupplierStatementLine[] {
+  const ids = assignUniqueStableIds("s", lines);
+  return lines.map((l, idx) => ensureNormalizedStmt(l, ids[idx]));
+}
+
+export function canonicalizeLedgerLines(lines: ApLedgerLine[]): ApLedgerLine[] {
+  const ids = assignUniqueStableIds("l", lines);
+  return lines.map((l, idx) => ensureNormalizedLedger(l, ids[idx]));
+}
+
+function vendorsCompatible(targetVendorName: string, lineVendorName?: string): boolean {
+  if (!lineVendorName || !lineVendorName.trim()) return true;
+  if (!targetVendorName || !targetVendorName.trim()) return false;
+  const targetTrim = targetVendorName.trim().toLowerCase();
+  if (targetTrim === "supplier") return true;
+  const targetKey = normalizeVendorKey(targetVendorName);
+  const lineKey = normalizeVendorKey(lineVendorName);
+  if (targetKey === "default-vendor" || lineKey === "default-vendor") return false;
+  // Strictly exact normalized vendor key equality — NO substring matching (Alpha !== Alpha Logistics)!
+  return targetKey === lineKey;
 }
 
 function classifyDiscrepancy(
@@ -110,44 +195,70 @@ function describeDiscrepancy(
 }
 
 /**
- * Deterministic bounded subset-sum finder for k in [2..4] items summing to targetCents.
- * Operates strictly on integer cents. Limits candidate pool to 22 items to guarantee sub-millisecond CPU time.
+ * Bounded exact subset-sum finder (k in [2..4]) that requires UNIQUENESS across the full eligible pool.
+ * If the candidate pool is truncated or the global operation budget is hit, returns INCOMPLETE
+ * instead of auto-matching an unproven subset.
  */
-function findExactSubsetSum<T extends { id: string; amountCents: number; date: string }>(
-  targetCents: number,
+function findUniqueSignedSubset<T extends { id: string; payableDeltaCents: number; date: string }>(
+  targetDeltaCents: number,
   targetDate: string,
   candidates: T[],
-  maxDateGapDays = 60
-): T[] | null {
-  const eligible = candidates
-    .filter(
-      (c) =>
-        c.amountCents > 0 &&
-        c.amountCents < targetCents &&
-        daysBetween(c.date, targetDate) <= maxDateGapDays
-    )
-    .sort((a, b) => daysBetween(a.date, targetDate) - daysBetween(b.date, targetDate))
-    .slice(0, 22);
+  opsCounter: { ops: number },
+  options: { maxDateGapDays?: number; sameSignOnly?: boolean } = {}
+): SubsetResult<T> {
+  const maxDateGapDays = options.maxDateGapDays ?? 60;
+  const sameSignOnly = options.sameSignOnly ?? true;
+  const targetSign = Math.sign(targetDeltaCents);
+  const targetAbs = Math.abs(targetDeltaCents);
 
+  const filtered = candidates.filter((c) => {
+    if (c.payableDeltaCents === 0) return false;
+    if (sameSignOnly) {
+      if (Math.sign(c.payableDeltaCents) !== targetSign) return false;
+      if (Math.abs(c.payableDeltaCents) >= targetAbs) return false;
+    }
+    if (isUsableDate(targetDate) && isUsableDate(c.date)) {
+      if (daysBetween(c.date, targetDate) > maxDateGapDays) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length < 2) return { status: "NONE" };
+  if (filtered.length > MAX_SUBSET_CANDIDATES) {
+    return { status: "INCOMPLETE" };
+  }
+
+  const eligible = filtered.sort((a, b) => daysBetween(a.date, targetDate) - daysBetween(b.date, targetDate));
   const n = eligible.length;
-  if (n < 2) return null;
 
-  // Prefer 2-item combinations first, then 3-item, then 4-item
+  let found: T[] | null = null;
+
+  const checkMatch = (items: T[]): "STOP_AMBIGUOUS" | "CONTINUE" => {
+    if (found) return "STOP_AMBIGUOUS";
+    found = items;
+    return "CONTINUE";
+  };
+
+  // Search ALL k in [2..4] to prove uniqueness!
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      if (eligible[i].amountCents + eligible[j].amountCents === targetCents) {
-        return [eligible[i], eligible[j]];
+      if (++opsCounter.ops > MAX_SUBSET_OPS) return { status: "INCOMPLETE" };
+      const sum2 = eligible[i].payableDeltaCents + eligible[j].payableDeltaCents;
+      if (sum2 === targetDeltaCents) {
+        if (checkMatch([eligible[i], eligible[j]]) === "STOP_AMBIGUOUS") return { status: "AMBIGUOUS" };
       }
     }
   }
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      const sum2 = eligible[i].amountCents + eligible[j].amountCents;
-      if (sum2 >= targetCents) continue;
+      const sum2 = eligible[i].payableDeltaCents + eligible[j].payableDeltaCents;
+      if (sameSignOnly && Math.abs(sum2) >= targetAbs) continue;
       for (let k = j + 1; k < n; k++) {
-        if (sum2 + eligible[k].amountCents === targetCents) {
-          return [eligible[i], eligible[j], eligible[k]];
+        if (++opsCounter.ops > MAX_SUBSET_OPS) return { status: "INCOMPLETE" };
+        const sum3 = sum2 + eligible[k].payableDeltaCents;
+        if (sum3 === targetDeltaCents) {
+          if (checkMatch([eligible[i], eligible[j], eligible[k]]) === "STOP_AMBIGUOUS") return { status: "AMBIGUOUS" };
         }
       }
     }
@@ -155,21 +266,24 @@ function findExactSubsetSum<T extends { id: string; amountCents: number; date: s
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      const sum2 = eligible[i].amountCents + eligible[j].amountCents;
-      if (sum2 >= targetCents) continue;
+      const sum2 = eligible[i].payableDeltaCents + eligible[j].payableDeltaCents;
+      if (sameSignOnly && Math.abs(sum2) >= targetAbs) continue;
       for (let k = j + 1; k < n; k++) {
-        const sum3 = sum2 + eligible[k].amountCents;
-        if (sum3 >= targetCents) continue;
+        const sum3 = sum2 + eligible[k].payableDeltaCents;
+        if (sameSignOnly && Math.abs(sum3) >= targetAbs) continue;
         for (let m = k + 1; m < n; m++) {
-          if (sum3 + eligible[m].amountCents === targetCents) {
-            return [eligible[i], eligible[j], eligible[k], eligible[m]];
+          if (++opsCounter.ops > MAX_SUBSET_OPS) return { status: "INCOMPLETE" };
+          if (sum3 + eligible[m].payableDeltaCents === targetDeltaCents) {
+            if (checkMatch([eligible[i], eligible[j], eligible[k], eligible[m]]) === "STOP_AMBIGUOUS") {
+              return { status: "AMBIGUOUS" };
+            }
           }
         }
       }
     }
   }
 
-  return null;
+  return found ? { status: "UNIQUE", items: found } : { status: "NONE" };
 }
 
 export function reconcileStatementVsLedger(input: ReconcileInput): ReconciliationResult {
@@ -180,35 +294,197 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
     "USD"
   ).toUpperCase();
 
-  const stmtLines = input.statementLines.map(ensureNormalizedStmt);
-  const ledLines = input.ledgerLines.map(ensureNormalizedLedger);
+  const warnings: string[] = [...(input.warnings ?? [])];
 
-  const allDates = [
-    ...stmtLines.map((s) => s.date),
-    ...ledLines.map((l) => l.date),
-  ].filter((d) => d !== "1970-01-01");
-  allDates.sort();
-  const statementCutoffDate =
-    input.statementCutoffDate || allDates[allDates.length - 1] || new Date().toISOString().slice(0, 10);
+  const stmtIds = assignUniqueStableIds("s", input.statementLines);
+  const ledIds = assignUniqueStableIds("l", input.ledgerLines);
+  const stmtLines = input.statementLines.map((l, idx) => ensureNormalizedStmt(l, stmtIds[idx]));
+  const allLedLines = input.ledgerLines.map((l, idx) => ensureNormalizedLedger(l, ledIds[idx]));
 
+  // Single-vendor isolation: partition out any ledger lines explicitly belonging to another supplier.
+  // Also prevent generic "Supplier" from silently combining multiple distinct identified vendors (B2)!
+  const distinctLedVendors = new Map<string, string>();
+  for (const led of allLedLines) {
+    if (led.vendorName && led.vendorName.trim()) {
+      const k = normalizeVendorKey(led.vendorName);
+      if (k !== "default-vendor" && !distinctLedVendors.has(k)) {
+        distinctLedVendors.set(k, led.vendorName.trim());
+      }
+    }
+  }
+  const isGenericVendor = !input.vendorName || !input.vendorName.trim() || input.vendorName.trim().toLowerCase() === "supplier";
+  const hasMultiVendorAmbiguity = isGenericVendor && distinctLedVendors.size > 1;
+
+  const excludedVendorLines: ApLedgerLine[] = [];
+  const vendorEligibleLedLines: ApLedgerLine[] = [];
+  for (const led of allLedLines) {
+    if (hasMultiVendorAmbiguity || !vendorsCompatible(input.vendorName, led.vendorName)) {
+      excludedVendorLines.push(led);
+    } else {
+      vendorEligibleLedLines.push(led);
+    }
+  }
+  if (hasMultiVendorAmbiguity) {
+    warnings.push(
+      `Multiple distinct suppliers detected in ledger (${[...distinctLedVendors.values()].join(", ")}) with no target supplier selected. Specify vendorName to reconcile one supplier at a time.`
+    );
+  } else if (excludedVendorLines.length > 0) {
+    const otherVendors = [...new Set(excludedVendorLines.map((l) => l.vendorName).filter(Boolean))];
+    warnings.push(
+      `Excluded ${excludedVendorLines.length} ledger line(s) belonging to different supplier(s) (${otherVendors.join(", ")}) from ${input.vendorName} reconciliation.`
+    );
+  }
+
+  // Cutoff precedence: USER_CONFIRMED > EXTRACTED > PROVISIONAL
+  const usableStmtDates = stmtLines.map((s) => s.date).filter(isUsableDate).sort();
+  const usableAllDates = [
+    ...usableStmtDates,
+    ...vendorEligibleLedLines.map((l) => l.date).filter(isUsableDate),
+  ].sort();
+
+  let statementCutoffDate: string;
+  let cutoffProvenance: CutoffProvenance;
+  if (input.statementCutoffDate && isUsableDate(input.statementCutoffDate)) {
+    statementCutoffDate = input.statementCutoffDate;
+    cutoffProvenance = input.cutoffProvenance ?? "USER_CONFIRMED";
+  } else if (usableStmtDates.length > 0) {
+    statementCutoffDate = usableStmtDates[usableStmtDates.length - 1];
+    cutoffProvenance = "PROVISIONAL";
+  } else if (usableAllDates.length > 0) {
+    statementCutoffDate = usableAllDates[usableAllDates.length - 1];
+    cutoffProvenance = "PROVISIONAL";
+  } else {
+    statementCutoffDate = new Date().toISOString().slice(0, 10);
+    cutoffProvenance = "PROVISIONAL";
+  }
+
+  // Only USER_CONFIRMED or EXTRACTED cutoffs partition post-cutoff ledger lines out of in-period closing & matching
+  const postCutoffItems: ApLedgerLine[] = [];
+  const ledLines: ApLedgerLine[] = [];
+  for (const led of vendorEligibleLedLines) {
+    if (
+      cutoffProvenance !== "PROVISIONAL" &&
+      isUsableDate(led.date) &&
+      (signedDaysDiff(led.date, statementCutoffDate) ?? 0) > 0
+    ) {
+      postCutoffItems.push(led);
+    } else {
+      ledLines.push(led);
+    }
+  }
+  if (postCutoffItems.length > 0) {
+    warnings.push(
+      `Separated ${postCutoffItems.length} post-cutoff ledger transaction(s) dated after ${statementCutoffDate} from in-period closing balance.`
+    );
+  }
+
+  // Strict single-currency isolation (B3): ALL lines must match the single settlement currency!
+  const allCurrencies = new Set([
+    ...stmtLines.map((s) => s.currency),
+    ...ledLines.map((l) => l.currency),
+  ]);
+  const hasCurrencyMismatch =
+    allCurrencies.size > 1 || (allCurrencies.size === 1 && !allCurrencies.has(currency));
+
+  const eligibleStmtLines = hasCurrencyMismatch
+    ? stmtLines.filter((s) => s.currency === currency)
+    : stmtLines;
+  const eligibleLedLines = hasCurrencyMismatch
+    ? ledLines.filter((l) => l.currency === currency)
+    : ledLines;
+
+  if (hasCurrencyMismatch) {
+    warnings.push(
+      `Currency mismatch detected (Settlement: ${currency}; Found: ${[...allCurrencies].join(", ")}). Non-${currency} lines are excluded from balance totals and matching.`
+    );
+  }
+
+  const activeOverrides = (input.overrides ?? []).filter((o) => !o.reversedAt);
   const matchedStmtIds = new Set<string>();
   const matchedLedIds = new Set<string>();
   const matches: MatchGroup[] = [];
   let matchSeq = 1;
 
+  const stmtById = new Map(eligibleStmtLines.map((s) => [s.id, s]));
+  const ledById = new Map(eligibleLedLines.map((l) => [l.id, l]));
+
   const rule = input.vendorRule;
 
   // =========================================================================
-  // PASS 1: Exact normalized reference + exact penny amount + same polarity
+  // PASS 0: User-Confirmed Manual Matches (strictly single-currency, no overlap)
   // =========================================================================
-  for (const stmt of stmtLines) {
-    if (!stmt.normalizedRef) continue;
-    const candidates = ledLines.filter(
+  for (const ov of activeOverrides) {
+    if (ov.kind !== "MANUAL_MATCH") continue;
+    const sIds = [...new Set(ov.statementLineIds ?? [])];
+    const lIds = [...new Set(ov.ledgerLineIds ?? [])];
+    if (sIds.length === 0 && lIds.length === 0) continue;
+
+    const sItems = sIds.map((id) => stmtById.get(id)).filter((x): x is SupplierStatementLine => Boolean(x));
+    const lItems = lIds.map((id) => ledById.get(id)).filter((x): x is ApLedgerLine => Boolean(x));
+    if (sItems.length !== sIds.length || lItems.length !== lIds.length) {
+      warnings.push(`Skipped manual match override ${ov.id}: one or more line IDs no longer exist.`);
+      continue;
+    }
+    if (sItems.some((s) => matchedStmtIds.has(s.id)) || lItems.some((l) => matchedLedIds.has(l.id))) {
+      warnings.push(`Skipped overlapping manual match override ${ov.id}.`);
+      continue;
+    }
+    const currencies = new Set([...sItems.map((s) => s.currency), ...lItems.map((l) => l.currency)]);
+    if (currencies.size > 1) {
+      warnings.push(`Blocked cross-currency manual match override ${ov.id} (${[...currencies].join(" vs ")}).`);
+      continue;
+    }
+
+    for (const s of sItems) matchedStmtIds.add(s.id);
+    for (const l of lItems) matchedLedIds.add(l.id);
+
+    const statementNetCents = sItems.reduce((acc, s) => acc + s.payableDeltaCents, 0);
+    const ledgerNetCents = lItems.reduce((acc, l) => acc + l.payableDeltaCents, 0);
+    const varianceCents = statementNetCents - ledgerNetCents;
+    const matchKey = computeCanonicalMatchKey(sIds, lIds);
+
+    matches.push({
+      id: `match-${matchSeq++}`,
+      matchKey,
+      pass: "PASS_0_MANUAL",
+      statementLineIds: sIds,
+      ledgerLineIds: lIds,
+      statementLines: sItems,
+      ledgerLines: lItems,
+      statementNetCents,
+      ledgerNetCents,
+      varianceCents,
+      discrepancyKind: varianceCents === 0 ? "NONE" : "PARTIAL_PAYMENT",
+      confidence: 1.0,
+      explanation: `Manual match confirmed by operator: ${ov.note || "linked lines"} (variance ${formatCents(varianceCents, currency)}).`,
+    });
+  }
+
+  // Pre-index ledger lines by normalizedRef for O(1) lookup in Passes 1 & 2
+  const ledByNormRef = new Map<string, ApLedgerLine[]>();
+  for (const led of eligibleLedLines) {
+    if (!led.normalizedRef) continue;
+    const arr = ledByNormRef.get(led.normalizedRef);
+    if (arr) arr.push(led);
+    else ledByNormRef.set(led.normalizedRef, [led]);
+  }
+
+  // =========================================================================
+  // PASS 1: Exact normalized reference + exact penny amount + same polarity + same currency
+  // =========================================================================
+  for (const stmt of eligibleStmtLines) {
+    if (matchedStmtIds.has(stmt.id) || !stmt.normalizedRef || stmt.invalidDate) continue;
+    const bucket = ledByNormRef.get(stmt.normalizedRef);
+    if (!bucket) continue;
+
+    const candidates = bucket.filter(
       (led) =>
         !matchedLedIds.has(led.id) &&
-        led.normalizedRef === stmt.normalizedRef &&
+        !led.invalidDate &&
+        led.currency === stmt.currency &&
         led.amountCents === stmt.amountCents &&
-        Math.sign(led.payableDeltaCents) === Math.sign(stmt.payableDeltaCents)
+        Math.sign(led.payableDeltaCents) === Math.sign(stmt.payableDeltaCents) &&
+        Boolean(led.isReversal) === Boolean(stmt.isReversal)
     );
     if (candidates.length === 0) continue;
 
@@ -219,6 +495,7 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
 
     matches.push({
       id: `match-${matchSeq++}`,
+      matchKey: computeCanonicalMatchKey([stmt.id], [chosen.id]),
       pass: "PASS_1_EXACT",
       statementLineIds: [stmt.id],
       ledgerLineIds: [chosen.id],
@@ -234,15 +511,20 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
   }
 
   // =========================================================================
-  // PASS 2: Exact normalized reference with amount discrepancy classification
+  // PASS 2: Exact normalized reference with amount discrepancy classification (same currency)
   // =========================================================================
-  for (const stmt of stmtLines) {
-    if (matchedStmtIds.has(stmt.id) || !stmt.normalizedRef) continue;
-    const candidates = ledLines.filter(
+  for (const stmt of eligibleStmtLines) {
+    if (matchedStmtIds.has(stmt.id) || !stmt.normalizedRef || stmt.invalidDate) continue;
+    const bucket = ledByNormRef.get(stmt.normalizedRef);
+    if (!bucket) continue;
+
+    const candidates = bucket.filter(
       (led) =>
         !matchedLedIds.has(led.id) &&
-        led.normalizedRef === stmt.normalizedRef &&
-        Math.sign(led.payableDeltaCents) === Math.sign(stmt.payableDeltaCents)
+        !led.invalidDate &&
+        led.currency === stmt.currency &&
+        Math.sign(led.payableDeltaCents) === Math.sign(stmt.payableDeltaCents) &&
+        Boolean(led.isReversal) === Boolean(stmt.isReversal)
     );
     if (candidates.length === 0) continue;
 
@@ -260,7 +542,8 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
     const discrepancyKind = classifyDiscrepancy(stmt, chosen);
 
     let autoResolvedByRule: MatchGroup["autoResolvedByRule"];
-    if (rule && rule.maxWriteOffCents > 0 && diffAbs <= rule.maxWriteOffCents) {
+    const hasReversal = Boolean(stmt.isReversal || chosen.isReversal);
+    if (!hasReversal && rule && rule.maxWriteOffCents > 0 && diffAbs <= rule.maxWriteOffCents) {
       autoResolvedByRule = {
         ruleId: rule.id,
         action: "WRITE_OFF_VARIANCE",
@@ -268,6 +551,7 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
         amountCents: varianceCents,
       };
     } else if (
+      !hasReversal &&
       rule &&
       rule.fxToleranceBps > 0 &&
       discrepancyKind === "FX_RATE_VARIANCE" &&
@@ -288,6 +572,7 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
 
     matches.push({
       id: `match-${matchSeq++}`,
+      matchKey: computeCanonicalMatchKey([stmt.id], [chosen.id]),
       pass: "PASS_2_REF_DISCREPANCY",
       statementLineIds: [stmt.id],
       ledgerLineIds: [chosen.id],
@@ -303,17 +588,33 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
     });
   }
 
+  // Pre-index remaining ledger lines by (currency|payableDeltaCents) for Pass 3
+  const ledByAmtKey = new Map<string, ApLedgerLine[]>();
+  for (const led of eligibleLedLines) {
+    if (matchedLedIds.has(led.id) || led.invalidDate) continue;
+    const key = `${led.currency}|${led.payableDeltaCents}`;
+    const arr = ledByAmtKey.get(key);
+    if (arr) arr.push(led);
+    else ledByAmtKey.set(key, [led]);
+  }
+
   // =========================================================================
-  // PASS 3: Exact amount + close date window (±7 days) + fuzzy/transposed ref
+  // PASS 3: Exact amount + close date window (±10 days, usable dates only) + fuzzy ref
   // =========================================================================
-  for (const stmt of stmtLines) {
-    if (matchedStmtIds.has(stmt.id)) continue;
-    const candidates = ledLines.filter(
+  for (const stmt of eligibleStmtLines) {
+    if (matchedStmtIds.has(stmt.id) || stmt.invalidDate) continue;
+    if (!isUsableDate(stmt.date) || isSyntheticRef(stmt.reference)) continue;
+
+    const bucket = ledByAmtKey.get(`${stmt.currency}|${stmt.payableDeltaCents}`);
+    if (!bucket) continue;
+
+    const candidates = bucket.filter(
       (led) =>
         !matchedLedIds.has(led.id) &&
-        led.amountCents === stmt.amountCents &&
-        Math.sign(led.payableDeltaCents) === Math.sign(stmt.payableDeltaCents) &&
-        daysBetween(stmt.date, led.date) <= 7 &&
+        isUsableDate(led.date) &&
+        !isSyntheticRef(led.reference) &&
+        Boolean(led.isReversal) === Boolean(stmt.isReversal) &&
+        daysBetween(stmt.date, led.date) <= 10 &&
         isFuzzyRefMatch(stmt.normalizedRef, led.normalizedRef)
     );
     if (candidates.length === 0) continue;
@@ -326,12 +627,24 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
       return daysBetween(stmt.date, a.date) - daysBetween(stmt.date, b.date);
     });
 
+    // Require unambiguous best candidate when multiple tie on both edit distance and date
+    if (
+      candidates.length >= 2 &&
+      damerauLevenshtein(stmt.normalizedRef, candidates[0].normalizedRef) ===
+        damerauLevenshtein(stmt.normalizedRef, candidates[1].normalizedRef) &&
+      daysBetween(stmt.date, candidates[0].date) === daysBetween(stmt.date, candidates[1].date)
+    ) {
+      warnings.push(`Ambiguous fuzzy reference match for ${stmt.reference} (${formatCents(stmt.amountCents, currency)}); left for review.`);
+      continue;
+    }
+
     const chosen = candidates[0];
     matchedStmtIds.add(stmt.id);
     matchedLedIds.add(chosen.id);
 
     matches.push({
       id: `match-${matchSeq++}`,
+      matchKey: computeCanonicalMatchKey([stmt.id], [chosen.id]),
       pass: "PASS_3_FUZZY_REF_DATE",
       statementLineIds: [stmt.id],
       ledgerLineIds: [chosen.id],
@@ -347,85 +660,113 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
   }
 
   // =========================================================================
-  // PASS 4: Subset-sum / split-payment match (1 item covering 2–4 items)
+  // PASS 4: Bounded Unique Subset-Sum / Split-Payment & Net-of-Credit Allocation
   // =========================================================================
-  // 4A: 1 bundled Statement payment/invoice == 2..4 split Ledger payments/invoices
-  for (const stmt of stmtLines) {
-    if (matchedStmtIds.has(stmt.id)) continue;
-    const pool = ledLines.filter(
+  const subsetOps = { ops: 0 };
+  let subsetIncompleteWarned = false;
+
+  // 4A: Cross-source 1 Statement item == 2..4 Ledger items (strictly same signed direction & currency)
+  for (const stmt of eligibleStmtLines) {
+    if (matchedStmtIds.has(stmt.id) || stmt.isReversal || stmt.invalidDate) continue;
+    const pool = eligibleLedLines.filter(
       (led) =>
         !matchedLedIds.has(led.id) &&
+        !led.isReversal &&
+        !led.invalidDate &&
+        led.currency === stmt.currency &&
         Math.sign(led.payableDeltaCents) === Math.sign(stmt.payableDeltaCents)
     );
-    const subset = findExactSubsetSum(stmt.amountCents, stmt.date, pool);
-    if (subset) {
+    const res = findUniqueSignedSubset(stmt.payableDeltaCents, stmt.date, pool, subsetOps, { sameSignOnly: true });
+    if (res.status === "UNIQUE") {
       matchedStmtIds.add(stmt.id);
-      for (const item of subset) matchedLedIds.add(item.id);
-      const ledgerNetCents = subset.reduce((acc, l) => acc + l.payableDeltaCents, 0);
-      const refs = subset.map((l) => l.reference).join(", ");
+      for (const item of res.items) matchedLedIds.add(item.id);
+      const ledgerNetCents = res.items.reduce((acc, l) => acc + l.payableDeltaCents, 0);
+      const refs = res.items.map((l) => l.reference).join(", ");
       matches.push({
         id: `match-${matchSeq++}`,
+        matchKey: computeCanonicalMatchKey([stmt.id], res.items.map((l) => l.id)),
         pass: "PASS_4_SUBSET_SUM_SPLIT",
         statementLineIds: [stmt.id],
-        ledgerLineIds: subset.map((l) => l.id),
+        ledgerLineIds: res.items.map((l) => l.id),
         statementLines: [stmt],
-        ledgerLines: subset,
+        ledgerLines: res.items,
         statementNetCents: stmt.payableDeltaCents,
         ledgerNetCents,
         varianceCents: stmt.payableDeltaCents - ledgerNetCents,
         discrepancyKind: "NONE",
         confidence: 0.92,
-        explanation: `Bundled ${stmt.type.toLowerCase()} "${stmt.reference}" (${formatCents(stmt.amountCents, currency)}) exactly covers ${subset.length} ledger items (${refs}).`,
+        explanation: `Bundled ${stmt.type.toLowerCase()} "${stmt.reference}" (${formatCents(stmt.amountCents, currency)}) uniquely covers ${res.items.length} ledger items (${refs}).`,
       });
+    } else if (res.status === "AMBIGUOUS") {
+      warnings.push(`Multiple exact ledger subsets sum to ${stmt.reference} (${formatCents(stmt.amountCents, currency)}); left for manual allocation.`);
+    } else if (res.status === "INCOMPLETE" && !subsetIncompleteWarned) {
+      subsetIncompleteWarned = true;
+      warnings.push("Subset-sum search space exceeded deterministic uniqueness budget; remaining batch allocations left for manual review.");
     }
   }
 
-  // 4B: 1 bundled Ledger payment/invoice == 2..4 split Statement payments/invoices
-  for (const led of ledLines) {
-    if (matchedLedIds.has(led.id)) continue;
-    const pool = stmtLines.filter(
+  // 4B: Cross-source 1 Ledger item == 2..4 Statement items (strictly same signed direction & currency)
+  for (const led of eligibleLedLines) {
+    if (matchedLedIds.has(led.id) || led.isReversal || led.invalidDate) continue;
+    const pool = eligibleStmtLines.filter(
       (stmt) =>
         !matchedStmtIds.has(stmt.id) &&
+        !stmt.isReversal &&
+        !stmt.invalidDate &&
+        stmt.currency === led.currency &&
         Math.sign(stmt.payableDeltaCents) === Math.sign(led.payableDeltaCents)
     );
-    const subset = findExactSubsetSum(led.amountCents, led.date, pool);
-    if (subset) {
+    const res = findUniqueSignedSubset(led.payableDeltaCents, led.date, pool, subsetOps, { sameSignOnly: true });
+    if (res.status === "UNIQUE") {
       matchedLedIds.add(led.id);
-      for (const item of subset) matchedStmtIds.add(item.id);
-      const statementNetCents = subset.reduce((acc, s) => acc + s.payableDeltaCents, 0);
-      const refs = subset.map((s) => s.reference).join(", ");
+      for (const item of res.items) matchedStmtIds.add(item.id);
+      const statementNetCents = res.items.reduce((acc, s) => acc + s.payableDeltaCents, 0);
+      const refs = res.items.map((s) => s.reference).join(", ");
       matches.push({
         id: `match-${matchSeq++}`,
+        matchKey: computeCanonicalMatchKey(res.items.map((s) => s.id), [led.id]),
         pass: "PASS_4_SUBSET_SUM_SPLIT",
-        statementLineIds: subset.map((s) => s.id),
+        statementLineIds: res.items.map((s) => s.id),
         ledgerLineIds: [led.id],
-        statementLines: subset,
+        statementLines: res.items,
         ledgerLines: [led],
         statementNetCents,
         ledgerNetCents: led.payableDeltaCents,
         varianceCents: statementNetCents - led.payableDeltaCents,
         discrepancyKind: "NONE",
         confidence: 0.92,
-        explanation: `Ledger ${led.type.toLowerCase()} "${led.reference}" (${formatCents(led.amountCents, currency)}) exactly settles ${subset.length} statement items (${refs}).`,
+        explanation: `Ledger ${led.type.toLowerCase()} "${led.reference}" (${formatCents(led.amountCents, currency)}) uniquely settles ${res.items.length} statement items (${refs}).`,
       });
+    } else if (res.status === "AMBIGUOUS") {
+      warnings.push(`Multiple exact statement subsets sum to ${led.reference} (${formatCents(led.amountCents, currency)}); left for manual allocation.`);
+    } else if (res.status === "INCOMPLETE" && !subsetIncompleteWarned) {
+      subsetIncompleteWarned = true;
+      warnings.push("Subset-sum search space exceeded deterministic uniqueness budget; remaining batch allocations left for manual review.");
     }
   }
 
-  // 4C: Self-settled 1 payment covering 2..4 invoices on Activity Statement vs Open-Bills Ledger
-  for (const stmtPmt of stmtLines) {
-    if (matchedStmtIds.has(stmtPmt.id) || stmtPmt.type !== "PAYMENT") continue;
-    const openStmtInvoices = stmtLines.filter(
-      (s) => !matchedStmtIds.has(s.id) && s.type === "INVOICE"
+  // 4C: Same-side self-settlement on Statement (1 PAYMENT settling 2..4 Invoices + Credit Memos where paymentDelta + docsNet === 0)
+  for (const stmtPmt of eligibleStmtLines) {
+    if (matchedStmtIds.has(stmtPmt.id) || stmtPmt.type !== "PAYMENT" || stmtPmt.isReversal || stmtPmt.invalidDate) continue;
+    const openDocs = eligibleStmtLines.filter(
+      (s) =>
+        !matchedStmtIds.has(s.id) &&
+        !s.invalidDate &&
+        s.currency === stmtPmt.currency &&
+        (s.type === "INVOICE" || s.type === "CREDIT_NOTE")
     );
-    const subset = findExactSubsetSum(stmtPmt.amountCents, stmtPmt.date, openStmtInvoices);
-    if (subset) {
+    // Target docs sum must be exact opposite of payment delta: paymentDelta + docsNet === 0
+    const targetDocsDelta = -stmtPmt.payableDeltaCents;
+    const res = findUniqueSignedSubset(targetDocsDelta, stmtPmt.date, openDocs, subsetOps, { sameSignOnly: false });
+    if (res.status === "UNIQUE" && res.items.some((d) => d.type === "INVOICE")) {
       matchedStmtIds.add(stmtPmt.id);
-      for (const inv of subset) matchedStmtIds.add(inv.id);
-      const groupLines = [...subset, stmtPmt];
-      const statementNetCents = groupLines.reduce((acc, s) => acc + s.payableDeltaCents, 0);
-      const refs = subset.map((s) => s.reference).join(", ");
+      for (const doc of res.items) matchedStmtIds.add(doc.id);
+      const groupLines = [...res.items, stmtPmt];
+      const statementNetCents = groupLines.reduce((acc, s) => acc + s.payableDeltaCents, 0); // guaranteed 0!
+      const refs = res.items.map((s) => s.reference).join(", ");
       matches.push({
         id: `match-${matchSeq++}`,
+        matchKey: computeCanonicalMatchKey(groupLines.map((s) => s.id), []),
         pass: "PASS_4_SUBSET_SUM_SPLIT",
         statementLineIds: groupLines.map((s) => s.id),
         ledgerLineIds: [],
@@ -436,20 +777,54 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
         varianceCents: statementNetCents,
         discrepancyKind: "NONE",
         confidence: 0.9,
-        explanation: `Statement payment "${stmtPmt.reference}" (${formatCents(stmtPmt.amountCents, currency)}) covers ${subset.length} invoices (${refs}), netting to $0.00 against open ledger.`,
+        explanation: `Statement payment "${stmtPmt.reference}" (${formatCents(stmtPmt.amountCents, currency)}) uniquely settles ${res.items.length} statement document(s) (${refs}), netting to ${formatCents(0, currency)}.`,
       });
+    } else if (res.status === "AMBIGUOUS") {
+      warnings.push(`Multiple exact invoice/credit combinations net to statement payment ${stmtPmt.reference} (${formatCents(stmtPmt.amountCents, currency)}); left for review.`);
+    }
+  }
+
+  // Apply stable matchKey-bound APPROVE_VARIANCE overrides (never on payment reversals!)
+  const approvalOverrides = activeOverrides.filter((o) => o.kind === "APPROVE_VARIANCE");
+  for (const m of matches) {
+    if (m.varianceCents === 0) continue;
+    if (m.statementLines.some((s) => s.isReversal) || m.ledgerLines.some((l) => l.isReversal)) continue;
+    const ov = approvalOverrides.find(
+      (o) =>
+        o.matchKey === m.matchKey &&
+        (o.expectedVarianceCents === undefined || o.expectedVarianceCents === m.varianceCents) &&
+        (!o.currency || o.currency.toUpperCase() === currency)
+    );
+    if (ov) {
+      m.approvedByOverride = {
+        overrideId: ov.id,
+        account: ov.account || "Bank Charges",
+        taxCode: ov.taxCode,
+        note: ov.note,
+        amountCents: m.varianceCents,
+      };
+      m.explanation += ` Approved under policy to ${m.approvedByOverride.account} (${ov.note || "confirmed"}).`;
     }
   }
 
   // =========================================================================
-  // PASS 5: Unmatched Exception Classification & Duplicate Detection
+  // PASS 5: Unmatched Exception Classification, Reversals & Overrides
   // =========================================================================
   const unmatched: UnmatchedItem[] = [];
   let unmatchedSeq = 1;
 
-  // Build seen invoice keys on the statement to catch DUPLICATE_SUPPLIER_CHARGE
+  const excludeOverrides = new Map<string, ReconciliationOverride>();
+  const postingApprovalOverrides = new Map<string, ReconciliationOverride>();
+  for (const ov of activeOverrides) {
+    if (ov.kind === "EXCLUDE_ITEM" && ov.lineId && ov.side) {
+      excludeOverrides.set(`${ov.side}:${ov.lineId}`, ov);
+    } else if ((ov.kind === "APPROVE_BILL" || ov.kind === "APPROVE_CREDIT") && ov.lineId) {
+      postingApprovalOverrides.set(ov.lineId, ov);
+    }
+  }
+
   const seenStatementInvoices = new Map<string, SupplierStatementLine>();
-  for (const stmt of stmtLines) {
+  for (const stmt of eligibleStmtLines) {
     let priorDuplicate: SupplierStatementLine | undefined;
     if (stmt.type === "INVOICE") {
       const dupKey = stmt.normalizedRef
@@ -463,6 +838,20 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
 
     if (matchedStmtIds.has(stmt.id)) continue;
 
+    const excl = excludeOverrides.get(`STATEMENT:${stmt.id}`);
+    const postAppr = postingApprovalOverrides.get(stmt.id);
+    const exclObj = excl
+      ? { overrideId: excl.id, reason: excl.reason ?? "OTHER", note: excl.note }
+      : undefined;
+    const billApprObj =
+      postAppr && postAppr.kind === "APPROVE_BILL"
+        ? { overrideId: postAppr.id, account: postAppr.account || "Cost of Goods Sold", taxCode: postAppr.taxCode, note: postAppr.note }
+        : undefined;
+    const creditApprObj =
+      postAppr && postAppr.kind === "APPROVE_CREDIT"
+        ? { overrideId: postAppr.id, account: postAppr.account || "Cost of Goods Sold", taxCode: postAppr.taxCode, note: postAppr.note }
+        : undefined;
+
     if (stmt.type === "INVOICE") {
       if (priorDuplicate) {
         unmatched.push({
@@ -470,8 +859,9 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
           side: "STATEMENT",
           kind: "DUPLICATE_SUPPLIER_CHARGE",
           line: stmt,
-          gapContributionCents: stmt.payableDeltaCents, // +amountCents
+          gapContributionCents: stmt.payableDeltaCents,
           duplicateOfLineId: priorDuplicate.id,
+          excludedByOverride: exclObj,
           recommendedAction: `Dispute duplicate charge: supplier billed ${stmt.reference} (${formatCents(stmt.amountCents, currency)}) twice on this statement. Request immediate credit/removal.`,
         });
       } else {
@@ -480,7 +870,9 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
           side: "STATEMENT",
           kind: "MISSING_IN_LEDGER",
           line: stmt,
-          gapContributionCents: stmt.payableDeltaCents, // +amountCents
+          gapContributionCents: stmt.payableDeltaCents,
+          excludedByOverride: exclObj,
+          approvedForPosting: billApprObj,
           recommendedAction: `Request PDF tax invoice copy for ${stmt.reference} (${formatCents(stmt.amountCents, currency)}) from supplier, verify PO/receipt, and post bill to AP ledger.`,
         });
       }
@@ -490,8 +882,20 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
         side: "STATEMENT",
         kind: "UNAPPLIED_CREDIT_NOTE",
         line: stmt,
-        gapContributionCents: stmt.payableDeltaCents, // -amountCents
-        recommendedAction: `Post supplier credit note ${stmt.reference} (${formatCents(stmt.amountCents, currency)}) in AP ledger to reduce next remittance.`,
+        gapContributionCents: stmt.payableDeltaCents,
+        excludedByOverride: exclObj,
+        approvedForPosting: creditApprObj,
+        recommendedAction: `Confirm supplier credit note ${stmt.reference} (${formatCents(stmt.amountCents, currency)}) and post in AP ledger to reduce next remittance.`,
+      });
+    } else if (stmt.isReversal) {
+      unmatched.push({
+        id: `unm-${unmatchedSeq++}`,
+        side: "STATEMENT",
+        kind: "PAYMENT_REVERSAL",
+        line: stmt,
+        gapContributionCents: stmt.payableDeltaCents,
+        excludedByOverride: exclObj,
+        recommendedAction: `Review payment reversal ${stmt.reference} (+${formatCents(stmt.amountCents, currency)}) on statement.`,
       });
     } else {
       unmatched.push({
@@ -499,22 +903,41 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
         side: "STATEMENT",
         kind: "UNRECORDED_STATEMENT_PAYMENT",
         line: stmt,
-        gapContributionCents: stmt.payableDeltaCents, // -amountCents
+        gapContributionCents: stmt.payableDeltaCents,
+        excludedByOverride: exclObj,
         recommendedAction: `Verify bank feed for payment ${stmt.reference} (${formatCents(stmt.amountCents, currency)}) credited by supplier but unallocated in AP ledger.`,
       });
     }
   }
 
-  for (const led of ledLines) {
+  for (const led of eligibleLedLines) {
     if (matchedLedIds.has(led.id)) continue;
 
-    // Note: Subtracting ledger line from Statement Closing - Ledger Closing gives -led.payableDeltaCents
     const gapContributionCents = -led.payableDeltaCents;
+    const excl = excludeOverrides.get(`LEDGER:${led.id}`);
+    const exclObj = excl
+      ? { overrideId: excl.id, reason: excl.reason ?? "OTHER", note: excl.note }
+      : undefined;
 
-    if (led.type === "PAYMENT") {
-      const daysFromCutoff = daysBetween(led.date, statementCutoffDate);
+    if (led.isReversal) {
+      unmatched.push({
+        id: `unm-${unmatchedSeq++}`,
+        side: "LEDGER",
+        kind: "PAYMENT_REVERSAL",
+        line: led,
+        gapContributionCents,
+        excludedByOverride: exclObj,
+        recommendedAction: `Payment reversal ${led.reference} (${formatCents(led.amountCents, currency)} on ${led.date}) increases AP ledger balance; confirm whether vendor reversed the original receipt.`,
+      });
+    } else if (led.type === "PAYMENT") {
+      const signedDiff = signedDaysDiff(led.date, statementCutoffDate);
+      const isPostCutoff = signedDiff !== null && signedDiff > 0;
+      const daysFromCutoff = signedDiff !== null ? Math.abs(signedDiff) : 9999;
       const withinCutoff =
-        rule && rule.cutoffIgnoreDays > 0 && daysFromCutoff <= rule.cutoffIgnoreDays
+        !isPostCutoff &&
+        rule &&
+        rule.cutoffIgnoreDays > 0 &&
+        daysFromCutoff <= rule.cutoffIgnoreDays
           ? {
               ruleId: rule.id,
               daysFromCutoff,
@@ -525,13 +948,16 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
       unmatched.push({
         id: `unm-${unmatchedSeq++}`,
         side: "LEDGER",
-        kind: "PAYMENT_IN_TRANSIT",
+        kind: isPostCutoff ? "POST_CUTOFF_PAYMENT" : "PAYMENT_IN_TRANSIT",
         line: led,
-        gapContributionCents, // +amountCents (reduces ledger balance before supplier statement reflects it)
+        gapContributionCents,
         withinCutoffRule: withinCutoff,
-        recommendedAction: withinCutoff
-          ? `Expected timing difference (${daysFromCutoff}d from ${statementCutoffDate} cutoff, within ${rule?.cutoffIgnoreDays}d vendor rule). No journal adjustment needed.`
-          : `Payment ${led.reference} (${formatCents(led.amountCents, currency)} on ${led.date}) not yet reflected on supplier statement. Send remittance advice if >5 business days old.`,
+        excludedByOverride: exclObj,
+        recommendedAction: isPostCutoff
+          ? `Payment ${led.reference} (${formatCents(led.amountCents, currency)} on ${led.date}) is dated after ${statementCutoffDate} statement cutoff — expected timing difference.`
+          : withinCutoff
+            ? `Expected timing difference (${daysFromCutoff}d before ${statementCutoffDate} cutoff, within ${rule?.cutoffIgnoreDays}d vendor rule). No journal adjustment needed.`
+            : `Payment ${led.reference} (${formatCents(led.amountCents, currency)} on ${led.date}) not yet reflected on supplier statement. Confirm remittance allocation with vendor AR.`,
       });
     } else if (led.type === "INVOICE") {
       unmatched.push({
@@ -539,7 +965,8 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
         side: "LEDGER",
         kind: "LEDGER_ONLY_INVOICE",
         line: led,
-        gapContributionCents, // -amountCents
+        gapContributionCents,
+        excludedByOverride: exclObj,
         recommendedAction: `Bill ${led.reference} (${formatCents(led.amountCents, currency)}) is in AP ledger but absent from vendor statement. Check for wrong supplier contact or duplicate bill entry.`,
       });
     } else {
@@ -548,20 +975,21 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
         side: "LEDGER",
         kind: "LEDGER_ONLY_CREDIT",
         line: led,
-        gapContributionCents, // +amountCents
+        gapContributionCents,
+        excludedByOverride: exclObj,
         recommendedAction: `Vendor credit ${led.reference} (${formatCents(led.amountCents, currency)}) recorded in AP ledger is missing from supplier statement. Confirm vendor issued formal credit memo.`,
       });
     }
   }
 
   // =========================================================================
-  // DETERMINISTIC PENNY-EXACT BALANCE PROOF
+  // INDEPENDENTLY VALIDATED PENNY-EXACT BALANCE PROOF (Single-Counted Exclusions)
   // =========================================================================
   const statementOpeningCents = Math.trunc(input.statementOpeningCents ?? 0);
   const ledgerOpeningCents = Math.trunc(input.ledgerOpeningCents ?? 0);
 
-  const statementMovementCents = stmtLines.reduce((acc, s) => acc + s.payableDeltaCents, 0);
-  const ledgerMovementCents = ledLines.reduce((acc, l) => acc + l.payableDeltaCents, 0);
+  const statementMovementCents = eligibleStmtLines.reduce((acc, s) => acc + s.payableDeltaCents, 0);
+  const ledgerMovementCents = eligibleLedLines.reduce((acc, l) => acc + l.payableDeltaCents, 0);
 
   const statementClosingCents = statementOpeningCents + statementMovementCents;
   const ledgerClosingCents = ledgerOpeningCents + ledgerMovementCents;
@@ -570,60 +998,53 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
   const matchedTotalCents = matches.reduce((acc, m) => acc + m.ledgerNetCents, 0);
   const amountVariancesCents = matches.reduce((acc, m) => acc + m.varianceCents, 0);
 
-  const missingInvoicesCents = unmatched
+  // Partition unmatched into active vs excluded so every item is counted EXACTLY ONCE
+  const activeUnmatched = unmatched.filter((u) => !u.excludedByOverride);
+  const excludedUnmatched = unmatched.filter((u) => Boolean(u.excludedByOverride));
+
+  const missingInvoicesCents = activeUnmatched
     .filter((u) => u.kind === "MISSING_IN_LEDGER")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
+    .reduce((acc, u) => acc + u.gapContributionCents, 0);
 
-  const duplicateChargesCents = unmatched
+  const duplicateChargesCents = activeUnmatched
     .filter((u) => u.kind === "DUPLICATE_SUPPLIER_CHARGE")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
+    .reduce((acc, u) => acc + u.gapContributionCents, 0);
 
-  const unappliedCreditsCents = unmatched
+  const unappliedCreditsCents = activeUnmatched
     .filter((u) => u.kind === "UNAPPLIED_CREDIT_NOTE")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
+    .reduce((acc, u) => acc + Math.abs(u.gapContributionCents), 0);
 
-  const paymentsInTransitCents = unmatched
-    .filter((u) => u.kind === "PAYMENT_IN_TRANSIT")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
+  const paymentsInTransitCents = activeUnmatched
+    .filter((u) => u.kind === "PAYMENT_IN_TRANSIT" || u.kind === "POST_CUTOFF_PAYMENT")
+    .reduce((acc, u) => acc + u.gapContributionCents, 0);
 
-  const unrecordedStmtPaymentsCents = unmatched
-    .filter((u) => u.kind === "UNRECORDED_STATEMENT_PAYMENT")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
-
-  const ledgerOnlyInvoicesCents = unmatched
-    .filter((u) => u.kind === "LEDGER_ONLY_INVOICE")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
-
-  const ledgerOnlyCreditsCents = unmatched
-    .filter((u) => u.kind === "LEDGER_ONLY_CREDIT")
-    .reduce((acc, u) => acc + u.line.amountCents, 0);
+  const excludedItemsCents = excludedUnmatched.reduce((acc, u) => acc + u.gapContributionCents, 0);
 
   const openingGapCents = statementOpeningCents - ledgerOpeningCents;
-  const otherAdjustmentsCents =
-    openingGapCents -
-    unrecordedStmtPaymentsCents -
-    ledgerOnlyInvoicesCents +
-    ledgerOnlyCreditsCents;
-
-  // Statement Closing reconstruction:
-  // Statement Opening + Matched Ledger Total + Amount Variances + Missing Invoices + Duplicate Charges - Unapplied Credits - Unrecorded Stmt Payments
-  const reconstructedStatementClosingCents =
-    statementOpeningCents +
-    matchedTotalCents +
-    amountVariancesCents +
+  const namedActiveGapCents =
     missingInvoicesCents +
     duplicateChargesCents -
-    unappliedCreditsCents -
-    unrecordedStmtPaymentsCents;
+    unappliedCreditsCents +
+    paymentsInTransitCents;
+  const allActiveUnmatchedGapCents = activeUnmatched.reduce((acc, u) => acc + u.gapContributionCents, 0);
+  const otherAdjustmentsCents = openingGapCents + (allActiveUnmatchedGapCents - namedActiveGapCents);
 
-  // Gap reconstruction (Statement Closing - Ledger Closing):
-  // Note: Ledger Closing == Ledger Opening + Matched Ledger Total - Payments In Transit + Ledger Only Invoices - Ledger Only Credits
+  // Reconstructed Statement Closing Balance:
+  // Statement Opening + sum(matched statement nets) + sum(unmatched statement deltas)
+  const unmatchedStmtDeltaCents = unmatched
+    .filter((u) => u.side === "STATEMENT")
+    .reduce((acc, u) => acc + u.line.payableDeltaCents, 0);
+  const reconstructedStatementClosingCents =
+    statementOpeningCents + matchedTotalCents + amountVariancesCents + unmatchedStmtDeltaCents;
+
+  // Explained Gap (Statement Closing - Ledger Closing):
   const explainedGapCents =
     missingInvoicesCents +
     duplicateChargesCents -
     unappliedCreditsCents +
     paymentsInTransitCents +
     amountVariancesCents +
+    excludedItemsCents +
     otherAdjustmentsCents;
 
   const unexplainedDiffCents = targetGapCents - explainedGapCents;
@@ -634,9 +1055,10 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
   const totalMissingAndDup = missingInvoicesCents + duplicateChargesCents;
   const equationText =
     `Matched (${formatCents(matchedTotalCents, currency)}) + Missing & Dup (${formatCents(totalMissingAndDup, currency)}) ` +
-    `- Unapplied Credits (${formatCents(unappliedCreditsCents, currency)}) - Ledger Balance (${formatCents(ledgerClosingCents, currency)}) ` +
-    `- Payments in Transit Offset + Variances (${formatCents(amountVariancesCents, currency)}) → ` +
-    `Explained Gap ${formatCents(explainedGapCents, currency)} == Statement (${formatCents(statementClosingCents, currency)}) - Ledger (${formatCents(ledgerClosingCents, currency)})`;
+    `- Unapplied Credits (${formatCents(unappliedCreditsCents, currency)}) + Payments in Transit (${formatCents(paymentsInTransitCents, currency)}) ` +
+    `+ Variances (${formatCents(amountVariancesCents, currency)})` +
+    (excludedItemsCents !== 0 ? ` + Excluded (${formatCents(excludedItemsCents, currency)})` : "") +
+    ` → Explained Gap ${formatCents(explainedGapCents, currency)} == Statement (${formatCents(statementClosingCents, currency)}) - Ledger (${formatCents(ledgerClosingCents, currency)})`;
 
   const balanceProof: BalanceProof = {
     currency,
@@ -651,6 +1073,7 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
     unappliedCreditsCents,
     paymentsInTransitCents,
     amountVariancesCents,
+    excludedItemsCents,
     otherAdjustmentsCents,
     reconstructedStatementClosingCents,
     explainedGapCents,
@@ -659,64 +1082,204 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
     equationText,
   };
 
-  const autoWrittenOffGroups = matches.filter((m) => Boolean(m.autoResolvedByRule));
+  const autoWrittenOffGroups = matches.filter((m) => m.autoResolvedByRule?.action === "WRITE_OFF_VARIANCE");
+  const approvedVarianceGroups = matches.filter((m) => Boolean(m.approvedByOverride));
+  const unresolvedExceptionsCount = activeUnmatched.filter((u) => !u.withinCutoffRule && u.kind !== "POST_CUTOFF_PAYMENT").length;
+  const unresolvedVariancesCount = matches.filter(
+    (m) => m.varianceCents !== 0 && !m.approvedByOverride && m.autoResolvedByRule?.action !== "WRITE_OFF_VARIANCE"
+  ).length;
+  const sourceVerifiedOk = Boolean(
+    input.sourceVerification &&
+      input.sourceVerification.status === "VERIFIED" &&
+      input.sourceVerification.sourceClosingVerified === true
+  );
+  if (openingGapCents !== 0) {
+    warnings.push(
+      `Opening balance difference of ${formatCents(openingGapCents, currency)} between supplier statement (${formatCents(statementOpeningCents, currency)}) and AP ledger (${formatCents(ledgerOpeningCents, currency)}) requires prior-period review before sign-off.`
+    );
+  }
+
+  const readyForSignOff =
+    isPennyExact &&
+    sourceVerifiedOk &&
+    !hasCurrencyMismatch &&
+    openingGapCents === 0 &&
+    unresolvedExceptionsCount === 0 &&
+    unresolvedVariancesCount === 0;
 
   return {
     vendorName: input.vendorName || "Supplier",
     currency,
     statementCutoffDate,
+    cutoffProvenance,
     detectedLedgerFormat: input.detectedLedgerFormat ?? "GENERIC_CSV",
+    sourceVerification: input.sourceVerification,
     appliedRule: rule,
+    overrides: input.overrides ?? [],
     matches,
     unmatched,
+    postCutoffItems,
+    excludedVendorLines,
     balanceProof,
     summary: {
-      totalStatementLines: stmtLines.length,
-      totalLedgerLines: ledLines.length,
+      totalStatementLines: eligibleStmtLines.length,
+      totalLedgerLines: eligibleLedLines.length,
       matchedGroupsCount: matches.length,
+      manualMatchesCount: matches.filter((m) => m.pass === "PASS_0_MANUAL").length,
       exactMatchesCount: matches.filter((m) => m.pass === "PASS_1_EXACT").length,
       discrepancyMatchesCount: matches.filter((m) => m.pass === "PASS_2_REF_DISCREPANCY").length,
       fuzzyMatchesCount: matches.filter((m) => m.pass === "PASS_3_FUZZY_REF_DATE").length,
       splitPaymentMatchesCount: matches.filter((m) => m.pass === "PASS_4_SUBSET_SUM_SPLIT").length,
       autoWrittenOffCount: autoWrittenOffGroups.length,
-      autoWrittenOffCents: autoWrittenOffGroups.reduce(
-        (acc, g) => acc + Math.abs(g.varianceCents),
-        0
-      ),
-      missingInLedgerCount: unmatched.filter((u) => u.kind === "MISSING_IN_LEDGER").length,
-      unappliedCreditsCount: unmatched.filter((u) => u.kind === "UNAPPLIED_CREDIT_NOTE").length,
-      paymentsInTransitCount: unmatched.filter((u) => u.kind === "PAYMENT_IN_TRANSIT").length,
-      duplicateChargesCount: unmatched.filter((u) => u.kind === "DUPLICATE_SUPPLIER_CHARGE").length,
-      cutoffExplainedPaymentsCount: unmatched.filter((u) => Boolean(u.withinCutoffRule)).length,
+      autoWrittenOffCents: autoWrittenOffGroups.reduce((acc, g) => acc + Math.abs(g.varianceCents), 0),
+      approvedVariancesCount: approvedVarianceGroups.length,
+      excludedItemsCount: excludedUnmatched.length,
+      postCutoffItemsCount: postCutoffItems.length,
+      excludedVendorLinesCount: excludedVendorLines.length,
+      missingInLedgerCount: activeUnmatched.filter((u) => u.kind === "MISSING_IN_LEDGER").length,
+      unappliedCreditsCount: activeUnmatched.filter((u) => u.kind === "UNAPPLIED_CREDIT_NOTE").length,
+      paymentsInTransitCount: activeUnmatched.filter((u) => u.kind === "PAYMENT_IN_TRANSIT").length,
+      duplicateChargesCount: activeUnmatched.filter((u) => u.kind === "DUPLICATE_SUPPLIER_CHARGE").length,
+      cutoffExplainedPaymentsCount: activeUnmatched.filter((u) => Boolean(u.withinCutoffRule)).length,
+      unresolvedExceptionsCount,
+      readyForSignOff,
     },
-    warnings: input.warnings ?? [],
+    warnings,
   };
 }
 
-function escapeCsvCell(val: string): string {
-  if (/[",\n\r]/.test(val)) {
-    return `"${val.replace(/"/g, '""')}"`;
+function neutralizeCsvText(val: string): string {
+  const s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return `'${s}`;
   }
-  return val;
+  return s;
+}
+
+function escapeCsvCell(val: string, isNumeric = false): string {
+  const safe = isNumeric ? val : neutralizeCsvText(val);
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function isPostingAuthorizedVariance(m: MatchGroup): boolean {
+  if (m.varianceCents === 0) return false;
+  // Never emit posting-ready variance adjustments for payment reversals (B3)
+  if (m.statementLines.some((s) => s.isReversal) || m.ledgerLines.some((l) => l.isReversal)) {
+    return false;
+  }
+  if (m.approvedByOverride) return true;
+  if (m.autoResolvedByRule?.action === "WRITE_OFF_VARIANCE") return true;
+  return false;
+}
+
+export interface ExportCsvOptions {
+  mode?: CsvExportMode;
+  /** Legacy compatibility flag for internal unit tests expecting draft bills/credits in POSTING output */
+  includeUnapprovedDrafts?: boolean;
+}
+
+export interface ExportCsvResult {
+  csv: string;
+  mode: CsvExportMode;
+  rowCount: number;
+  excludedCreditsCount: number;
+  excludedUnapprovedCount: number;
 }
 
 /**
- * Exports missing supplier bills, unapplied supplier credit notes, and auto-write-off fee variances
- * into ready-to-import Xero, QuickBooks Online, or Tally CSV formats.
+ * Exports reconciliation adjustments with strict separation between Posting-Ready ERP CSVs
+ * and Review Schedules.
  */
-export function exportAccountingCsv(
+export function exportAccountingCsvDetailed(
   result: ReconciliationResult,
-  target: CsvExportTarget
-): string {
+  target: CsvExportTarget,
+  options: ExportCsvOptions = {}
+): ExportCsvResult {
+  const mode: CsvExportMode = options.mode ?? "POSTING";
+  const includeUnapprovedDrafts = options.includeUnapprovedDrafts ?? false;
   const vendor = result.vendorName;
   const currency = result.currency;
 
-  const missingBills = result.unmatched.filter((u) => u.kind === "MISSING_IN_LEDGER");
-  const unappliedCredits = result.unmatched.filter((u) => u.kind === "UNAPPLIED_CREDIT_NOTE");
-  const varianceMatches = result.matches.filter((m) => m.varianceCents !== 0);
+  const activeUnmatched = result.unmatched.filter((u) => !u.excludedByOverride);
+  const allMissingBills = activeUnmatched.filter((u) => u.kind === "MISSING_IN_LEDGER");
+  const allUnappliedCredits = activeUnmatched.filter((u) => u.kind === "UNAPPLIED_CREDIT_NOTE");
+
+  if (mode === "REVIEW") {
+    const rows: Array<Array<{ v: string; num?: boolean }>> = [
+      [
+        { v: "Status" },
+        { v: "Category" },
+        { v: "Vendor" },
+        { v: "Reference" },
+        { v: "Date" },
+        { v: "Amount" },
+        { v: "Currency" },
+        { v: "Recommended Action" },
+      ],
+    ];
+    for (const item of result.unmatched) {
+      rows.push([
+        { v: item.excludedByOverride ? `EXCLUDED (${item.excludedByOverride.reason})` : item.approvedForPosting ? "APPROVED_FOR_POSTING" : "REVIEW_REQUIRED" },
+        { v: item.kind },
+        { v: vendor },
+        { v: item.line.reference },
+        { v: item.line.date },
+        { v: formatPlainDecimal(item.gapContributionCents), num: true },
+        { v: currency },
+        { v: item.recommendedAction },
+      ]);
+    }
+    for (const m of result.matches.filter((g) => g.varianceCents !== 0 && !isPostingAuthorizedVariance(g))) {
+      rows.push([
+        { v: "UNAPPROVED_VARIANCE" },
+        { v: m.discrepancyKind },
+        { v: vendor },
+        { v: m.statementLines[0]?.reference || m.id },
+        { v: m.statementLines[0]?.date || result.statementCutoffDate },
+        { v: formatPlainDecimal(m.varianceCents), num: true },
+        { v: currency },
+        { v: m.explanation },
+      ]);
+    }
+    return {
+      csv: rows.map((r) => r.map((c) => escapeCsvCell(c.v, c.num)).join(",")).join("\n"),
+      mode,
+      rowCount: rows.length - 1,
+      excludedCreditsCount: 0,
+      excludedUnapprovedCount: 0,
+    };
+  }
+
+  // POSTING mode: strictly posting-authorized items (unless legacy includeUnapprovedDrafts is explicitly set)
+  const missingBills = includeUnapprovedDrafts
+    ? allMissingBills
+    : allMissingBills.filter((u) => Boolean(u.approvedForPosting));
+  const unappliedCredits = includeUnapprovedDrafts
+    ? allUnappliedCredits
+    : allUnappliedCredits.filter((u) => Boolean(u.approvedForPosting));
+  const varianceMatches = includeUnapprovedDrafts
+    ? result.matches.filter(
+        (m) =>
+          m.varianceCents !== 0 &&
+          !m.statementLines.some((s) => s.isReversal) &&
+          !m.ledgerLines.some((l) => l.isReversal)
+      )
+    : result.matches.filter(isPostingAuthorizedVariance);
+
+  let excludedUnapprovedCount =
+    (allMissingBills.length - missingBills.length) +
+    (allUnappliedCredits.length - unappliedCredits.length) +
+    result.matches.filter((m) => m.varianceCents !== 0 && !isPostingAuthorizedVariance(m)).length;
+  let excludedCreditsCount = 0;
+
+  const formatRows = (rows: Array<Array<{ v: string; num?: boolean }>>) =>
+    rows.map((r) => r.map((c) => escapeCsvCell(c.v, c.num)).join(",")).join("\n");
 
   if (target === "XERO") {
-    const rows: string[][] = [
+    const rows: Array<Array<{ v: string; num?: boolean }>> = [
       [
         "*ContactName",
         "*InvoiceNumber",
@@ -728,166 +1291,234 @@ export function exportAccountingCsv(
         "*AccountCode",
         "*TaxType",
         "Currency",
-      ],
+      ].map((v) => ({ v })),
     ];
 
     for (const item of missingBills) {
       rows.push([
-        vendor,
-        item.line.reference,
-        item.line.date,
-        item.line.date,
-        item.line.description || `Missing supplier invoice captured via ClearRecon`,
-        "1",
-        formatPlainDecimal(item.line.amountCents),
-        "310",
-        " Tax Exempt (0%)",
-        currency,
+        { v: vendor },
+        { v: item.line.reference },
+        { v: item.line.date },
+        { v: item.line.date },
+        { v: item.line.description || "Missing supplier invoice captured via ClearRecon" },
+        { v: "1", num: true },
+        { v: formatPlainDecimal(item.line.amountCents), num: true },
+        { v: item.approvedForPosting?.account || "310" },
+        { v: item.approvedForPosting?.taxCode || "Tax Exempt (0%)" },
+        { v: currency },
       ]);
     }
 
     for (const item of unappliedCredits) {
       rows.push([
-        vendor,
-        item.line.reference,
-        item.line.date,
-        item.line.date,
-        item.line.description || `Unapplied supplier credit note captured via ClearRecon`,
-        "1",
-        formatPlainDecimal(-item.line.amountCents),
-        "310",
-        "Tax Exempt (0%)",
-        currency,
+        { v: vendor },
+        { v: item.line.reference },
+        { v: item.line.date },
+        { v: item.line.date },
+        { v: item.line.description || "Unapplied supplier credit note captured via ClearRecon" },
+        { v: "1", num: true },
+        { v: formatPlainDecimal(-item.line.amountCents), num: true },
+        { v: item.approvedForPosting?.account || "310" },
+        { v: item.approvedForPosting?.taxCode || "Tax Exempt (0%)" },
+        { v: currency },
       ]);
     }
 
     for (const m of varianceMatches) {
       const ref = m.statementLines[0]?.reference || "ADJ";
       const dt = m.statementLines[0]?.date || result.statementCutoffDate;
-      const acct = m.autoResolvedByRule?.account || "Bank Charges";
+      const acct = m.approvedByOverride?.account || m.autoResolvedByRule?.account || "Bank Charges";
+      const taxCode = m.approvedByOverride?.taxCode || "Tax Exempt (0%)";
       rows.push([
-        vendor,
-        `${ref}-ADJ`,
-        dt,
-        dt,
-        `${m.discrepancyKind}: ${acct} adjustment (${m.explanation})`,
-        "1",
-        formatPlainDecimal(m.varianceCents),
-        "404",
-        "Tax Exempt (0%)",
-        currency,
+        { v: vendor },
+        { v: `${ref}-ADJ` },
+        { v: dt },
+        { v: dt },
+        { v: `${m.discrepancyKind}: ${acct} adjustment (${m.explanation})` },
+        { v: "1", num: true },
+        { v: formatPlainDecimal(m.varianceCents), num: true },
+        { v: acct },
+        { v: taxCode },
+        { v: currency },
       ]);
     }
 
-    return rows.map((r) => r.map(escapeCsvCell).join(",")).join("\n");
+    return {
+      csv: formatRows(rows),
+      mode,
+      rowCount: rows.length - 1,
+      excludedCreditsCount,
+      excludedUnapprovedCount,
+    };
   }
 
   if (target === "QUICKBOOKS_ONLINE") {
-    const rows: string[][] = [
-      ["BillNo", "Vendor", "BillDate", "DueDate", "Account", "Memo", "Amount", "Currency"],
+    // Intuit QBO Bill CSV import excludes vendor credits & negative amounts
+    excludedCreditsCount += unappliedCredits.length;
+    const rows: Array<Array<{ v: string; num?: boolean }>> = [
+      ["BillNo", "Vendor", "BillDate", "DueDate", "Account", "Memo", "Amount", "Currency"].map((v) => ({ v })),
     ];
 
     for (const item of missingBills) {
       rows.push([
-        item.line.reference,
-        vendor,
-        item.line.date,
-        item.line.date,
-        "Cost of Goods Sold",
-        item.line.description || "Missing vendor bill from ClearRecon statement audit",
-        formatPlainDecimal(item.line.amountCents),
-        currency,
-      ]);
-    }
-
-    for (const item of unappliedCredits) {
-      rows.push([
-        item.line.reference,
-        vendor,
-        item.line.date,
-        item.line.date,
-        "Cost of Goods Sold",
-        item.line.description || "Unapplied vendor credit from ClearRecon statement audit",
-        formatPlainDecimal(-item.line.amountCents),
-        currency,
+        { v: item.line.reference },
+        { v: vendor },
+        { v: item.line.date },
+        { v: item.line.date },
+        { v: item.approvedForPosting?.account || "Cost of Goods Sold" },
+        { v: item.line.description || "Missing vendor bill from ClearRecon statement audit" },
+        { v: formatPlainDecimal(item.line.amountCents), num: true },
+        { v: currency },
       ]);
     }
 
     for (const m of varianceMatches) {
+      if (m.varianceCents < 0) {
+        excludedCreditsCount++;
+        continue;
+      }
       const ref = m.statementLines[0]?.reference || "ADJ";
       const dt = m.statementLines[0]?.date || result.statementCutoffDate;
-      const acct = m.autoResolvedByRule?.account || "Bank Charges & Fees";
+      const acct = m.approvedByOverride?.account || m.autoResolvedByRule?.account || "Bank Charges";
       rows.push([
-        `${ref}-ADJ`,
-        vendor,
-        dt,
-        dt,
-        acct,
-        m.explanation,
-        formatPlainDecimal(m.varianceCents),
-        currency,
+        { v: `${ref}-ADJ` },
+        { v: vendor },
+        { v: dt },
+        { v: dt },
+        { v: acct },
+        { v: `${m.discrepancyKind}: ${m.explanation}` },
+        { v: formatPlainDecimal(m.varianceCents), num: true },
+        { v: currency },
       ]);
     }
 
-    return rows.map((r) => r.map(escapeCsvCell).join(",")).join("\n");
+    return {
+      csv: formatRows(rows),
+      mode,
+      rowCount: rows.length - 1,
+      excludedCreditsCount,
+      excludedUnapprovedCount,
+    };
   }
 
-  // TALLY
-  const rows: string[][] = [
-    [
-      "Voucher Date",
-      "Voucher Type",
-      "Voucher No",
-      "Party Ledger",
-      "Adjustment Ledger",
-      "Debit",
-      "Credit",
-      "Narration",
-    ],
+  if (target === "NETSUITE") {
+    // NetSuite Vendor Bill Import CSV (positive bills & approved positive variances only; vendor credits require separate record type)
+    excludedCreditsCount += unappliedCredits.length;
+    const rows: Array<Array<{ v: string; num?: boolean }>> = [
+      ["External ID", "Vendor", "TranId", "TranDate", "DueDate", "Account", "Memo", "Amount", "Currency"].map((v) => ({ v })),
+    ];
+
+    for (const item of missingBills) {
+      rows.push([
+        { v: `CR-${stableShortHash(`${vendor}|${item.line.reference}|${item.line.date}|${item.line.amountCents}`)}` },
+        { v: vendor },
+        { v: item.line.reference },
+        { v: item.line.date },
+        { v: item.line.date },
+        { v: item.approvedForPosting?.account || "Cost of Goods Sold" },
+        { v: item.line.description || "Vendor bill captured via ClearRecon" },
+        { v: formatPlainDecimal(item.line.amountCents), num: true },
+        { v: currency },
+      ]);
+    }
+
+    for (const m of varianceMatches) {
+      if (m.varianceCents < 0) {
+        excludedCreditsCount++;
+        continue;
+      }
+      const ref = m.statementLines[0]?.reference || "ADJ";
+      const dt = m.statementLines[0]?.date || result.statementCutoffDate;
+      const acct = m.approvedByOverride?.account || m.autoResolvedByRule?.account || "Bank Charges";
+      rows.push([
+        { v: `CR-ADJ-${stableShortHash(`${vendor}|${ref}|${dt}|${m.varianceCents}`)}` },
+        { v: vendor },
+        { v: `${ref}-ADJ` },
+        { v: dt },
+        { v: dt },
+        { v: acct },
+        { v: `${m.discrepancyKind}: ${m.explanation}` },
+        { v: formatPlainDecimal(m.varianceCents), num: true },
+        { v: currency },
+      ]);
+    }
+
+    return {
+      csv: formatRows(rows),
+      mode,
+      rowCount: rows.length - 1,
+      excludedCreditsCount,
+      excludedUnapprovedCount,
+    };
+  }
+
+  // TALLY (Review & Voucher Mapping Template)
+  const rows: Array<Array<{ v: string; num?: boolean }>> = [
+    ["Voucher Date", "Voucher Type", "Voucher No.", "Party Ledger", "Counter Ledger", "Debit", "Credit", "Narration", "Template Status"].map((v) => ({ v })),
   ];
 
   for (const item of missingBills) {
     rows.push([
-      item.line.date,
-      "Purchase",
-      item.line.reference,
-      vendor,
-      "Purchase Account",
-      "",
-      formatPlainDecimal(item.line.amountCents),
-      item.line.description || "Missing supplier invoice identified by ClearRecon",
+      { v: item.line.date },
+      { v: "Purchase" },
+      { v: item.line.reference },
+      { v: vendor },
+      { v: item.approvedForPosting?.account || "Purchase Account" },
+      { v: "" },
+      { v: formatPlainDecimal(item.line.amountCents), num: true },
+      { v: item.line.description || "Missing supplier purchase voucher from ClearRecon audit" },
+      { v: "TALLY_REVIEW_MAPPING_TEMPLATE" },
     ]);
   }
 
   for (const item of unappliedCredits) {
     rows.push([
-      item.line.date,
-      "Debit Note",
-      item.line.reference,
-      vendor,
-      "Purchase Return / Credit Account",
-      formatPlainDecimal(item.line.amountCents),
-      "",
-      item.line.description || "Unapplied supplier credit note identified by ClearRecon",
+      { v: item.line.date },
+      { v: "Debit Note" },
+      { v: item.line.reference },
+      { v: vendor },
+      { v: item.approvedForPosting?.account || "Purchase Returns" },
+      { v: formatPlainDecimal(item.line.amountCents), num: true },
+      { v: "" },
+      { v: item.line.description || "Unapplied supplier credit note from ClearRecon audit" },
+      { v: "TALLY_REVIEW_MAPPING_TEMPLATE" },
     ]);
   }
 
   for (const m of varianceMatches) {
     const ref = m.statementLines[0]?.reference || "ADJ";
     const dt = m.statementLines[0]?.date || result.statementCutoffDate;
-    const acct = m.autoResolvedByRule?.account || "Bank Charges";
-    const isDebitToParty = m.varianceCents < 0;
+    const acct = m.approvedByOverride?.account || m.autoResolvedByRule?.account || "Bank Charges";
+    const isCreditToVendor = m.varianceCents > 0;
     rows.push([
-      dt,
-      "Journal",
-      `${ref}-ADJ`,
-      vendor,
-      acct,
-      isDebitToParty ? formatPlainDecimal(Math.abs(m.varianceCents)) : "",
-      !isDebitToParty ? formatPlainDecimal(Math.abs(m.varianceCents)) : "",
-      m.explanation,
+      { v: dt },
+      { v: "Journal" },
+      { v: `${ref}-ADJ` },
+      { v: vendor },
+      { v: acct },
+      { v: isCreditToVendor ? "" : formatPlainDecimal(Math.abs(m.varianceCents)), num: !isCreditToVendor },
+      { v: isCreditToVendor ? formatPlainDecimal(Math.abs(m.varianceCents)) : "", num: isCreditToVendor },
+      { v: `${acct} adjustment (${m.discrepancyKind}) — ${m.explanation}` },
+      { v: "TALLY_REVIEW_MAPPING_TEMPLATE" },
     ]);
   }
 
-  return rows.map((r) => r.map(escapeCsvCell).join(",")).join("\n");
+  return {
+    csv: formatRows(rows),
+    mode,
+    rowCount: rows.length - 1,
+    excludedCreditsCount,
+    excludedUnapprovedCount,
+  };
+}
+
+/**
+ * Backward-compatible helper used by tests & MCP.
+ */
+export function exportAccountingCsv(
+  result: ReconciliationResult,
+  target: CsvExportTarget,
+  options: ExportCsvOptions = { mode: "POSTING", includeUnapprovedDrafts: true }
+): string {
+  return exportAccountingCsvDetailed(result, target, options).csv;
 }

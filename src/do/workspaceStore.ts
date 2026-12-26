@@ -2,10 +2,16 @@ import { monthlyFallback, type PolarState } from "../polar";
 import { normalizeVendorKey, type LearnedRulePatch } from "../ai/copilot";
 import type {
   ApLedgerLine,
+  AuditEvent,
   BalanceProof,
+  CutoffProvenance,
   DiscrepancyKind,
   LedgerSourceFormat,
+  PendingAction,
+  PendingActionPayloadValue,
+  ReconciliationOverride,
   ReconciliationResult,
+  SourceVerification,
   SupplierStatementLine,
   VendorRule,
 } from "../engine/types";
@@ -53,15 +59,31 @@ export interface StoredReconSession {
   vendorName: string;
   currency: string;
   statementCutoffDate: string;
+  cutoffProvenance?: CutoffProvenance;
   detectedLedgerFormat: LedgerSourceFormat;
   statementOpeningCents: number;
   ledgerOpeningCents: number;
   statementLines: SupplierStatementLine[];
   ledgerLines: ApLedgerLine[];
   result: ReconciliationResult;
+  revision?: number;
+  sourceFingerprint?: string;
+  sourceVerification?: SourceVerification;
+  overrides?: ReconciliationOverride[];
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface StoredSourceImport {
+  importId: string;
+  workspaceId: string;
+  openingBalanceCents: number;
+  extractedClosingBalanceCents?: number;
+  extractedCutoffDate?: string;
+  linesFingerprint: string;
+  hasIncompleteWarnings: boolean;
+  createdAt: string;
 }
 
 export interface SupplierResponseNote {
@@ -225,6 +247,94 @@ export class WorkspaceStore {
         session_id TEXT
       )
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_auth (
+        workspace_id TEXT PRIMARY KEY,
+        auth_token_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS session_meta (
+        session_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL DEFAULT 1,
+        source_fingerprint TEXT NOT NULL DEFAULT '',
+        cutoff_provenance TEXT NOT NULL DEFAULT 'PROVISIONAL',
+        source_verification_json TEXT,
+        overrides_json TEXT NOT NULL DEFAULT '[]'
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS source_imports (
+        import_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        opening_balance_cents INTEGER NOT NULL DEFAULT 0,
+        extracted_closing_cents INTEGER,
+        extracted_cutoff_date TEXT,
+        lines_fingerprint TEXT NOT NULL,
+        has_incomplete_warnings INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS pending_actions (
+        action_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        expected_revision INTEGER NOT NULL,
+        action_type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        preview_summary TEXT NOT NULL,
+        proposed_by TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS audit_events (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        action TEXT NOT NULL,
+        affected_line_ids_json TEXT NOT NULL DEFAULT '[]',
+        before_cents INTEGER,
+        after_cents INTEGER,
+        account TEXT,
+        policy_id TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        reversed_event_id TEXT,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ai_reservations (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        period_ym TEXT NOT NULL,
+        reserved_tokens INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ACTIVE',
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS idempotency_receipts (
+        idem_key TEXT PRIMARY KEY,
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS dispute_links (
+        idem_key TEXT PRIMARY KEY,
+        share_token TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `);
 
     // Older workspaces only recorded the last billing event and an unbounded PRO flag.
     if (!this.getPolarState()) {
@@ -311,7 +421,34 @@ export class WorkspaceStore {
     return row;
   }
 
+  private reapExpiredAiReservations(workspaceId: string, nowMs = Date.now()): void {
+    const expired = this.sql
+      .exec<{ id: string; reserved_tokens: number }>(
+        "SELECT id, reserved_tokens FROM ai_reservations WHERE workspace_id = ? AND status = 'ACTIVE' AND expires_at <= ?",
+        workspaceId,
+        nowMs
+      )
+      .toArray();
+    for (const exp of expired) {
+      const marked = this.sql
+        .exec<{ id: string }>(
+          "UPDATE ai_reservations SET status = 'EXPIRED' WHERE id = ? AND status = 'ACTIVE' RETURNING id",
+          exp.id
+        )
+        .toArray();
+      if (marked.length === 1) {
+        // Retain 100% of the reserved obligation until actual usage is settled (hard cap guarantee).
+        const provisionalCharge = Math.max(0, Number(exp.reserved_tokens));
+        if (provisionalCharge > 0) this.recordAiTokensUsed(workspaceId, provisionalCharge);
+      }
+    }
+  }
+
   getEntitlement(workspaceId: string, nowIso = new Date().toISOString()): WorkspaceEntitlement {
+    const nowMs = Date.parse(nowIso);
+    if (Number.isFinite(nowMs)) {
+      this.reapExpiredAiReservations(workspaceId, nowMs);
+    }
     const row = this.ensureMetaRow(workspaceId, nowIso);
     const plan: WorkspacePlan = row.plan === "PRO" ? "PRO" : "FREE";
     const freeLimit = 1;
@@ -750,12 +887,8 @@ export class WorkspaceStore {
   findVendorRule(vendorName: string): VendorRule | undefined {
     const targetKey = normalizeVendorKey(vendorName);
     const rules = this.listVendorRules();
-    return rules.find(
-      (r) =>
-        r.vendorKey === targetKey ||
-        targetKey.includes(r.vendorKey) ||
-        r.vendorKey.includes(targetKey)
-    );
+    // Exact normalized vendor key equality (prevents Alpha inheriting Alpha Logistics' policy!)
+    return rules.find((r) => r.vendorKey === targetKey);
   }
 
   upsertVendorRule(patch: LearnedRulePatch): VendorRule {
@@ -873,6 +1006,23 @@ export class WorkspaceStore {
       session.createdAt,
       session.updatedAt
     );
+    this.sql.exec(
+      `INSERT INTO session_meta (
+        session_id, revision, source_fingerprint, cutoff_provenance, source_verification_json, overrides_json
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        revision = excluded.revision,
+        source_fingerprint = excluded.source_fingerprint,
+        cutoff_provenance = excluded.cutoff_provenance,
+        source_verification_json = excluded.source_verification_json,
+        overrides_json = excluded.overrides_json`,
+      session.id,
+      session.revision ?? 1,
+      session.sourceFingerprint ?? "",
+      session.cutoffProvenance ?? session.result.cutoffProvenance ?? "PROVISIONAL",
+      session.sourceVerification ? JSON.stringify(session.sourceVerification) : null,
+      JSON.stringify(session.overrides ?? session.result.overrides ?? [])
+    );
     return session;
   }
 
@@ -897,24 +1047,422 @@ export class WorkspaceStore {
 
     if (rows.length === 0) return null;
     const r = rows[0];
+    const meta = this.sql
+      .exec<{
+        revision: number;
+        source_fingerprint: string;
+        cutoff_provenance: string;
+        source_verification_json: string | null;
+        overrides_json: string;
+      }>("SELECT * FROM session_meta WHERE session_id = ?", sessionId)
+      .toArray()[0];
+
+    const result = JSON.parse(r.result_json) as ReconciliationResult;
+    const overrides = meta ? (JSON.parse(meta.overrides_json) as ReconciliationOverride[]) : (result.overrides ?? []);
+    const sourceVerification = meta?.source_verification_json
+      ? (JSON.parse(meta.source_verification_json) as SourceVerification)
+      : result.sourceVerification;
+
     return {
       id: r.id,
       vendorName: r.vendor_name,
       currency: r.currency,
       statementCutoffDate: r.statement_cutoff_date,
+      cutoffProvenance: (meta?.cutoff_provenance as CutoffProvenance) ?? result.cutoffProvenance ?? "PROVISIONAL",
       detectedLedgerFormat: r.detected_ledger_format as LedgerSourceFormat,
       statementOpeningCents: Number(r.statement_opening_cents),
       ledgerOpeningCents: Number(r.ledger_opening_cents),
       statementLines: JSON.parse(r.statement_json) as SupplierStatementLine[],
       ledgerLines: JSON.parse(r.ledger_json) as ApLedgerLine[],
-      result: JSON.parse(r.result_json) as ReconciliationResult,
+      result,
+      revision: meta ? Number(meta.revision) : 1,
+      sourceFingerprint: meta?.source_fingerprint || undefined,
+      sourceVerification,
+      overrides,
       isDemo: Number(r.is_demo) === 1,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
   }
 
+  getAuthTokenHash(workspaceId: string): string | null {
+    const row = this.sql
+      .exec<{ auth_token_hash: string }>(
+        "SELECT auth_token_hash FROM workspace_auth WHERE workspace_id = ?",
+        workspaceId
+      )
+      .toArray()[0];
+    return row?.auth_token_hash ?? null;
+  }
+
+  isPopulatedWorkspace(workspaceId: string): boolean {
+    const meta = this.sql
+      .exec<{ free_recons_used: number; plan: string }>(
+        "SELECT free_recons_used, plan FROM workspace_meta WHERE workspace_id = ?",
+        workspaceId
+      )
+      .toArray()[0];
+    if (meta && (Number(meta.free_recons_used) > 0 || meta.plan === "PRO")) return true;
+    const sessCnt = this.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM recon_sessions").toArray()[0]?.cnt ?? 0;
+    if (Number(sessCnt) > 0) return true;
+    const ruleCnt = this.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM vendor_rules").toArray()[0]?.cnt ?? 0;
+    if (Number(ruleCnt) > 0) return true;
+    const creditCnt = this.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM pack_credits").toArray()[0]?.cnt ?? 0;
+    if (Number(creditCnt) > 0) return true;
+    const impCnt = this.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM source_imports").toArray()[0]?.cnt ?? 0;
+    if (Number(impCnt) > 0) return true;
+    const aiCnt = this.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM ai_reservations").toArray()[0]?.cnt ?? 0;
+    return Number(aiCnt) > 0;
+  }
+
+  claimWorkspaceAuth(
+    workspaceId: string,
+    tokenHash: string
+  ): { ok: true } | { ok: false; reason: "ALREADY_CLAIMED" | "POPULATED_UNCLAIMED" } {
+    const existing = this.getAuthTokenHash(workspaceId);
+    if (existing) {
+      return { ok: false, reason: "ALREADY_CLAIMED" };
+    }
+    if (this.isPopulatedWorkspace(workspaceId)) {
+      return { ok: false, reason: "POPULATED_UNCLAIMED" };
+    }
+    this.sql.exec(
+      "INSERT INTO workspace_auth (workspace_id, auth_token_hash, created_at) VALUES (?, ?, ?)",
+      workspaceId,
+      tokenHash,
+      new Date().toISOString()
+    );
+    return { ok: true };
+  }
+
+  saveSourceImport(rec: StoredSourceImport): StoredSourceImport {
+    this.sql.exec(
+      `INSERT OR REPLACE INTO source_imports (
+        import_id, workspace_id, opening_balance_cents, extracted_closing_cents,
+        extracted_cutoff_date, lines_fingerprint, has_incomplete_warnings, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      rec.importId,
+      rec.workspaceId,
+      rec.openingBalanceCents,
+      rec.extractedClosingBalanceCents ?? null,
+      rec.extractedCutoffDate ?? null,
+      rec.linesFingerprint,
+      rec.hasIncompleteWarnings ? 1 : 0,
+      rec.createdAt
+    );
+    return rec;
+  }
+
+  getSourceImport(importId: string): StoredSourceImport | null {
+    const r = this.sql
+      .exec<{
+        import_id: string;
+        workspace_id: string;
+        opening_balance_cents: number;
+        extracted_closing_cents: number | null;
+        extracted_cutoff_date: string | null;
+        lines_fingerprint: string;
+        has_incomplete_warnings: number;
+        created_at: string;
+      }>("SELECT * FROM source_imports WHERE import_id = ?", importId)
+      .toArray()[0];
+    if (!r) return null;
+    return {
+      importId: r.import_id,
+      workspaceId: r.workspace_id,
+      openingBalanceCents: Number(r.opening_balance_cents),
+      extractedClosingBalanceCents: r.extracted_closing_cents == null ? undefined : Number(r.extracted_closing_cents),
+      extractedCutoffDate: r.extracted_cutoff_date ?? undefined,
+      linesFingerprint: r.lines_fingerprint,
+      hasIncompleteWarnings: Number(r.has_incomplete_warnings) === 1,
+      createdAt: r.created_at,
+    };
+  }
+
+  createPendingAction(action: PendingAction): PendingAction {
+    this.sql.exec(
+      `INSERT INTO pending_actions (
+        action_id, workspace_id, session_id, expected_revision, action_type,
+        payload_json, payload_hash, preview_summary, proposed_by, expires_at, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      action.actionId,
+      action.workspaceId,
+      action.sessionId,
+      action.expectedRevision,
+      action.actionType,
+      JSON.stringify(action.payload),
+      action.payloadHash,
+      action.previewSummary,
+      action.proposedBy,
+      action.expiresAt,
+      action.status,
+      action.createdAt
+    );
+    return action;
+  }
+
+  getPendingAction(actionId: string): PendingAction | null {
+    const r = this.sql
+      .exec<{
+        action_id: string;
+        workspace_id: string;
+        session_id: string;
+        expected_revision: number;
+        action_type: string;
+        payload_json: string;
+        payload_hash: string;
+        preview_summary: string;
+        proposed_by: string;
+        expires_at: number;
+        status: string;
+        created_at: string;
+      }>("SELECT * FROM pending_actions WHERE action_id = ?", actionId)
+      .toArray()[0];
+    if (!r) return null;
+    return {
+      actionId: r.action_id,
+      workspaceId: r.workspace_id,
+      sessionId: r.session_id,
+      expectedRevision: Number(r.expected_revision),
+      actionType: r.action_type as PendingAction["actionType"],
+      payload: JSON.parse(r.payload_json) as Record<string, PendingActionPayloadValue>,
+      payloadHash: r.payload_hash,
+      previewSummary: r.preview_summary,
+      proposedBy: r.proposed_by as PendingAction["proposedBy"],
+      expiresAt: Number(r.expires_at),
+      status: r.status as PendingAction["status"],
+      createdAt: r.created_at,
+    };
+  }
+
+  listPendingActions(sessionId: string, nowMs = Date.now()): PendingAction[] {
+    const rows = this.sql
+      .exec<{
+        action_id: string;
+        workspace_id: string;
+        session_id: string;
+        expected_revision: number;
+        action_type: string;
+        payload_json: string;
+        payload_hash: string;
+        preview_summary: string;
+        proposed_by: string;
+        expires_at: number;
+        status: string;
+        created_at: string;
+      }>("SELECT * FROM pending_actions WHERE session_id = ? AND status = 'PENDING' AND expires_at > ? ORDER BY created_at DESC", sessionId, nowMs)
+      .toArray();
+    return rows.map((r) => ({
+      actionId: r.action_id,
+      workspaceId: r.workspace_id,
+      sessionId: r.session_id,
+      expectedRevision: Number(r.expected_revision),
+      actionType: r.action_type as PendingAction["actionType"],
+      payload: JSON.parse(r.payload_json) as Record<string, PendingActionPayloadValue>,
+      payloadHash: r.payload_hash,
+      previewSummary: r.preview_summary,
+      proposedBy: r.proposed_by as PendingAction["proposedBy"],
+      expiresAt: Number(r.expires_at),
+      status: r.status as PendingAction["status"],
+      createdAt: r.created_at,
+    }));
+  }
+
+  updatePendingActionStatus(actionId: string, status: "CONFIRMED" | "CANCELLED"): boolean {
+    const res = this.sql
+      .exec<{ action_id: string }>(
+        "UPDATE pending_actions SET status = ? WHERE action_id = ? AND status = 'PENDING' RETURNING action_id",
+        status,
+        actionId
+      )
+      .toArray();
+    return res.length === 1;
+  }
+
+  appendAuditEvent(ev: AuditEvent): AuditEvent {
+    this.sql.exec(
+      `INSERT INTO audit_events (
+        id, session_id, revision, actor, channel, action, affected_line_ids_json,
+        before_cents, after_cents, account, policy_id, note, reversed_event_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ev.id,
+      ev.sessionId,
+      ev.revision,
+      ev.actor,
+      ev.channel,
+      ev.action,
+      JSON.stringify(ev.affectedLineIds),
+      ev.beforeCents ?? null,
+      ev.afterCents ?? null,
+      ev.account ?? null,
+      ev.policyId ?? null,
+      ev.note,
+      ev.reversedEventId ?? null,
+      ev.createdAt
+    );
+    return ev;
+  }
+
+  listAuditEvents(sessionId: string): AuditEvent[] {
+    const rows = this.sql
+      .exec<{
+        id: string;
+        session_id: string;
+        revision: number;
+        actor: string;
+        channel: string;
+        action: string;
+        affected_line_ids_json: string;
+        before_cents: number | null;
+        after_cents: number | null;
+        account: string | null;
+        policy_id: string | null;
+        note: string;
+        reversed_event_id: string | null;
+        created_at: string;
+      }>("SELECT * FROM audit_events WHERE session_id = ? ORDER BY revision ASC, created_at ASC", sessionId)
+      .toArray();
+    return rows.map((r) => ({
+      id: r.id,
+      sessionId: r.session_id,
+      revision: Number(r.revision),
+      actor: r.actor,
+      channel: r.channel as AuditEvent["channel"],
+      action: r.action,
+      affectedLineIds: JSON.parse(r.affected_line_ids_json) as string[],
+      beforeCents: r.before_cents == null ? undefined : Number(r.before_cents),
+      afterCents: r.after_cents == null ? undefined : Number(r.after_cents),
+      account: r.account ?? undefined,
+      policyId: r.policy_id ?? undefined,
+      note: r.note,
+      reversedEventId: r.reversed_event_id ?? undefined,
+      createdAt: r.created_at,
+    }));
+  }
+
+  reserveAiTokens(
+    workspaceId: string,
+    maxTokens: number,
+    ttlMs = 120_000,
+    nowMs = Date.now()
+  ): { ok: true; reservationId: string; remainingAfterReserve: number } | { ok: false; entitlement: WorkspaceEntitlement } {
+    const nowIso = new Date(nowMs).toISOString();
+    // getEntitlement() reaps expired reservations first (charging 100% provisionally) before reading updated usage.
+    const ent = this.getEntitlement(workspaceId, nowIso);
+    const activeRow = this.sql
+      .exec<{ total: number }>(
+        "SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM ai_reservations WHERE workspace_id = ? AND period_ym = ? AND status = 'ACTIVE'",
+        workspaceId,
+        ent.tokenPeriodYm
+      )
+      .toArray()[0];
+    const activeReserved = Number(activeRow?.total ?? 0);
+    const safeReq = Math.max(1, Math.trunc(maxTokens));
+    if (ent.monthlyAiTokensUsed + activeReserved + safeReq > ent.monthlyAiTokenCap) {
+      return { ok: false, entitlement: ent };
+    }
+    const reservationId = generateSecureHexToken("aires", 8);
+    this.sql.exec(
+      `INSERT INTO ai_reservations (id, workspace_id, period_ym, reserved_tokens, expires_at, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+      reservationId,
+      workspaceId,
+      ent.tokenPeriodYm,
+      safeReq,
+      nowMs + ttlMs,
+      nowIso
+    );
+    return {
+      ok: true,
+      reservationId,
+      remainingAfterReserve: ent.monthlyAiTokenCap - (ent.monthlyAiTokensUsed + activeReserved + safeReq),
+    };
+  }
+
+  settleAiTokens(reservationId: string, workspaceId: string, actualTokens: number): WorkspaceEntitlement {
+    const safeActual = Math.max(0, Math.trunc(actualTokens));
+    const settledActive = this.sql
+      .exec<{ reserved_tokens: number }>(
+        "UPDATE ai_reservations SET status = 'SETTLED' WHERE id = ? AND status = 'ACTIVE' RETURNING reserved_tokens",
+        reservationId
+      )
+      .toArray();
+    if (settledActive.length === 1) {
+      if (safeActual > 0) return this.recordAiTokensUsed(workspaceId, safeActual);
+      return this.getEntitlement(workspaceId);
+    }
+    // Reconcile late settlement for an already-expired reservation idempotently against its 100% provisional charge.
+    const settledExpired = this.sql
+      .exec<{ reserved_tokens: number; period_ym: string }>(
+        "UPDATE ai_reservations SET status = 'SETTLED' WHERE id = ? AND status = 'EXPIRED' RETURNING reserved_tokens, period_ym",
+        reservationId
+      )
+      .toArray();
+    if (settledExpired.length === 1) {
+      const provisional = Math.max(0, Number(settledExpired[0].reserved_tokens));
+      const delta = safeActual - provisional;
+      if (delta !== 0) {
+        const nowIso = new Date().toISOString();
+        const row = this.ensureMetaRow(workspaceId, nowIso);
+        if (row.token_period_ym === settledExpired[0].period_ym) {
+          const nextUsed = Math.max(0, Number(row.monthly_ai_tokens_used) + delta);
+          this.sql.exec(
+            "UPDATE workspace_meta SET monthly_ai_tokens_used = ?, updated_at = ? WHERE workspace_id = ?",
+            nextUsed,
+            nowIso,
+            workspaceId
+          );
+        } else if (delta > 0) {
+          this.recordAiTokensUsed(workspaceId, delta);
+        }
+      }
+    }
+    return this.getEntitlement(workspaceId);
+  }
+
+  getIdempotencyReceipt<T = unknown>(idemKey: string): T | null {
+    const row = this.sql
+      .exec<{ result_json: string }>("SELECT result_json FROM idempotency_receipts WHERE idem_key = ?", idemKey)
+      .toArray()[0];
+    return row ? (JSON.parse(row.result_json) as T) : null;
+  }
+
+  saveIdempotencyReceipt(idemKey: string, result: unknown): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO idempotency_receipts (idem_key, result_json, created_at) VALUES (?, ?, ?)",
+      idemKey,
+      JSON.stringify(result),
+      new Date().toISOString()
+    );
+  }
+
+  getDisputeLinkByIdemKey(idemKey: string): string | null {
+    const row = this.sql
+      .exec<{ share_token: string }>("SELECT share_token FROM dispute_links WHERE idem_key = ?", idemKey)
+      .toArray()[0];
+    return row?.share_token ?? null;
+  }
+
+  saveDisputeLink(idemKey: string, shareToken: string): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO dispute_links (idem_key, share_token, created_at) VALUES (?, ?, ?)",
+      idemKey,
+      shareToken,
+      new Date().toISOString()
+    );
+  }
+
   saveDisputePacket(packet: DisputePacket): DisputePacket {
+    // Preserve existing append-only supplier_responses when republishing the same shareToken!
+    const existing = this.getDisputePacket(packet.shareToken);
+    const mergedResponses =
+      existing && existing.supplierResponses.length > packet.supplierResponses.length
+        ? existing.supplierResponses
+        : packet.supplierResponses;
+    const mergedPacket: DisputePacket = {
+      ...packet,
+      supplierResponses: mergedResponses,
+    };
     this.sql.exec(
       `INSERT INTO dispute_packets (
         share_token, workspace_id, session_id, vendor_name, company_name,
@@ -924,18 +1472,18 @@ export class WorkspaceStore {
         packet_json = excluded.packet_json,
         supplier_responses_json = excluded.supplier_responses_json,
         updated_at = excluded.updated_at`,
-      packet.shareToken,
-      packet.workspaceId,
-      packet.sessionId ?? null,
-      packet.vendorName,
-      packet.companyName,
-      packet.currency,
-      JSON.stringify(packet),
-      JSON.stringify(packet.supplierResponses),
-      packet.createdAt,
-      packet.updatedAt
+      mergedPacket.shareToken,
+      mergedPacket.workspaceId,
+      mergedPacket.sessionId ?? null,
+      mergedPacket.vendorName,
+      mergedPacket.companyName,
+      mergedPacket.currency,
+      JSON.stringify(mergedPacket),
+      JSON.stringify(mergedPacket.supplierResponses),
+      mergedPacket.createdAt,
+      mergedPacket.updatedAt
     );
-    return packet;
+    return mergedPacket;
   }
 
   getDisputePacket(shareToken: string): DisputePacket | null {
@@ -1029,13 +1577,13 @@ export function buildDisputePacketFromResult(options: {
     }));
 
   const paymentsInTransit: DisputeLineItem[] = result.unmatched
-    .filter((u) => u.kind === "PAYMENT_IN_TRANSIT")
+    .filter((u) => u.kind === "PAYMENT_IN_TRANSIT" && !u.excludedByOverride)
     .map((u) => ({
       reference: u.line.reference,
       date: u.line.date,
       amountCents: u.line.amountCents,
       description: u.line.description,
-      note: "Remittance already dispatched from our bank account prior to month-end — please apply upon receipt.",
+      note: "Payment recorded in our AP ledger prior to statement cutoff — please confirm receipt and allocation.",
     }));
 
   const amountVariances: DisputeVarianceItem[] = result.matches
@@ -1047,7 +1595,8 @@ export function buildDisputePacketFromResult(options: {
       ledgerCents: Math.abs(m.ledgerNetCents),
       varianceCents: m.varianceCents,
       discrepancyKind: m.discrepancyKind,
-      explanation: m.explanation,
+      // Exclude private internal GL accounts & approval notes from supplier-visible dispute packet
+      explanation: `Matched reference variance of ${Math.abs(m.varianceCents) / 100} (${m.discrepancyKind}).`,
     }));
 
   return {

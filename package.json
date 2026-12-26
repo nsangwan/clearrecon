@@ -6,16 +6,31 @@
   "type": "module",
   "scripts": {
     "types": "wrangler types",
-    "typecheck": "tsc --noEmit",
-    "build": "wrangler types && tsc --noEmit && wrangler deploy --dry-run --outdir=dist",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "build:client": "esbuild src/client/chatIsland.tsx --bundle --format=esm --target=es2022 --minify --outfile=public/assets/chat-island.js",
+    "build": "npm run build:client && wrangler types && npm run typecheck && wrangler deploy --dry-run --outdir=dist",
     "test": "vitest run",
     "dev": "wrangler dev --infer-origin-from-routes=false",
-    "deploy": "wrangler deploy"
+    "deploy": "npm run build:client && wrangler deploy"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.8.2",
     "vitest": "^3.0.8",
     "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "@ai-sdk/react": "^4.0.216",
+    "@cloudflare/ai-chat": "^0.13.0",
+    "agents": "^0.38.1",
+    "ai": "^7.1.20",
+    "fflate": "^0.8.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "workers-ai-provider": "^4.0.1",
+    "zod": "^4.6.7"
   }
 }

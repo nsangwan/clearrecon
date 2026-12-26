@@ -623,13 +623,13 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
     .tag-blue { background: var(--accent-soft); color: var(--accent); border: 1px solid #93c5fd; }
 
     /* Assistant chat */
-    .copilot-grid {
+    .assistant-grid {
       display: grid;
-      grid-template-columns: 1.5fr 1fr;
+      grid-template-columns: 1.6fr 1fr;
       gap: 1.15rem;
     }
     @media (max-width: 900px) {
-      .copilot-grid { grid-template-columns: 1fr; }
+      .assistant-grid { grid-template-columns: 1fr; }
     }
     .chat-log {
       background: var(--surface-subtle);
@@ -902,6 +902,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           <option value="QUICKBOOKS_ONLINE">QuickBooks Online Vendor Transaction CSV</option>
           <option value="TALLY">TallyPrime Sundry Creditor Vouchers CSV</option>
           <option value="ZOHO_BOOKS">Zoho Books Vendor Bills &amp; Credits CSV</option>
+          <option value="NETSUITE">NetSuite Vendor Ledger CSV</option>
           <option value="GENERIC_CSV">Generic CSV or Google Sheets TSV Paste</option>
         </select>
         <span class="field-hint">Automatically recognizes Dr/Cr polarity in Tally, ACCPAY in Xero, and QBO bills.</span>
@@ -916,7 +917,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             <p>Paste tabular vendor statement rows, or extract lines from raw PDF/OCR/email text.</p>
           </div>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <label class="btn" style="cursor:pointer;">Upload CSV / TSV<input type="file" id="stmt-file-picker" accept=".csv,.tsv,.txt" hidden></label>
+            <label class="btn" style="cursor:pointer;">Upload CSV / XLSX<input type="file" id="stmt-file-picker" accept=".csv,.tsv,.txt,.xlsx" hidden></label>
             <button type="button" id="btn-open-extractor" class="btn" command="show-modal" commandfor="raw-extract-dialog">
               Paste PDF / email text
             </button>
@@ -936,7 +937,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             <p>Paste your accounting export or copy-paste cells directly from Google Sheets.</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <label class="btn" style="cursor:pointer;">Upload ERP CSV<input type="file" id="ledger-file-picker" accept=".csv,.tsv,.txt" hidden></label>
+            <label class="btn" style="cursor:pointer;">Upload ERP CSV / XLSX<input type="file" id="ledger-file-picker" accept=".csv,.tsv,.txt,.xlsx" hidden></label>
             <span id="detected-format-badge" class="tag tag-blue">Format: Auto-detect</span>
           </div>
         </div>
@@ -962,7 +963,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         <select id="export-target-select" style="padding:0.48rem 0.65rem; border-radius:7px; border:1px solid var(--border-strong); font-size:0.84rem;">
           <option value="XERO">Xero Bills &amp; Fee Adjustments CSV</option>
           <option value="QUICKBOOKS_ONLINE">QuickBooks Online Bills CSV</option>
-          <option value="TALLY">TallyPrime Purchase &amp; Debit Note CSV</option>
+          <option value="NETSUITE">NetSuite Vendor Bills CSV</option>
+          <option value="TALLY">TallyPrime Voucher Template CSV</option>
         </select>
         <button type="button" id="btn-export-csv" class="btn" disabled>
           Download missing bills &amp; adjustments CSV · $19 pack or Pro
@@ -990,6 +992,12 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       </div>
       <div class="kpi-grid" id="kpi-grid"></div>
       <div class="equation-strip" id="equation-strip"></div>
+      <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center;" aria-label="Month-end close deliverables">
+        <button type="button" id="btn-export-workpaper" class="btn btn-emerald">Download Tie-Out Workpaper (.xlsx)</button>
+        <button type="button" id="btn-export-inquiry" class="btn">Download Supplier Inquiry Email (.eml)</button>
+        <button type="button" id="btn-export-review-csv" class="btn">Download Review Schedule (.csv)</button>
+        <button type="button" id="btn-open-assistant" class="btn btn-primary">Open Live Reconciliation Assistant</button>
+      </div>
       ${renderResultUpgrade(env)}
     </section>
 
@@ -1001,8 +1009,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         <button type="button" role="tab" id="tab-matches" aria-selected="false">
           Matched Transactions (<span id="count-matches">0</span>)
         </button>
-        <button type="button" role="tab" id="tab-copilot" aria-selected="false">
-          Exception Q&amp;A &amp; Saved Vendor Rules (<span id="count-rules">0</span>)
+        <button type="button" role="tab" id="tab-assistant" aria-selected="false">
+          Reconciliation Assistant &amp; Rules (<span id="count-rules">0</span>)
         </button>
       </div>
 
@@ -1055,37 +1063,22 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </div>
       </div>
 
-      <div role="tabpanel" id="panel-copilot" aria-labelledby="tab-copilot" hidden="until-found">
+      <div role="tabpanel" id="panel-assistant" aria-labelledby="tab-assistant" hidden="until-found">
         <div class="panel-inner">
-          <div class="copilot-grid">
+          <div class="assistant-grid">
             <div>
-              <h3 style="margin:0 0 0.25rem; font-size:0.98rem;">Ask why a vendor balance is off, or teach ClearRecon a permanent vendor rule</h3>
-              <p style="margin:0 0 0.65rem; font-size:0.82rem; color:var(--ink-muted);">Rules save to your workspace and immediately re-run your statement match.</p>
-              <div class="prompt-chips">
-                <button type="button" class="btn" data-chip="Why is DHL Express Global off by $2,582.50?">
-                  Ask: “Why is DHL off by $2,582.50?” — breaks down every penny of the reconciliation gap
-                </button>
-                <button type="button" class="btn" data-chip="For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges and ignore payments dated within 3 days of statement cutoff">
-                  Teach rule: Auto-write-off DHL wire fees under $15 to Bank Charges &amp; ignore 3-day cutoff payments
-                </button>
+              <h3 style="margin:0 0 0.25rem; font-size:0.98rem;">Ask why a vendor balance differs, propose matches, or approve variances</h3>
+              <p style="margin:0 0 0.65rem; font-size:0.82rem; color:var(--ink-muted);">Streams live answers with tool progress and one-click confirmation cards before updating your reconciliation.</p>
+              <div id="assistant-island-root">
+                <div class="status-banner">Run a sample or reconcile your own files above to start a live streaming assistant thread bound to your session.</div>
               </div>
-              <div id="chat-log" class="chat-log" aria-live="polite">
-                <div class="chat-msg chat-msg-bot">Load the DHL demo or run a reconciliation, then ask a variance question or type a vendor tolerance rule to re-verify your ledger immediately.</div>
-              </div>
-              <form id="chat-form" style="display:flex; gap:0.6rem; margin-block-start:0.75rem;">
-                <label for="chat-input" style="position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip:rect(0,0,0,0);">Ask an exception question or enter a vendor tolerance rule</label>
-                <input id="chat-input" type="text" style="flex:1; padding:0.58rem 0.75rem; border-radius:7px; border:1px solid var(--border-strong); font-size:0.88rem;" placeholder="e.g. For vendor DHL, auto-write-off wire fee variances under $15 to Bank Charges...">
-                <button type="submit" id="btn-send-chat" class="btn btn-primary">
-                  Ask or save vendor rule
-                </button>
-              </form>
             </div>
 
             <div>
               <h3 style="margin:0 0 0.35rem; font-size:0.98rem;">Saved Vendor Rules</h3>
               <p style="margin:0 0 0.65rem; font-size:0.81rem; color:var(--ink-muted);">Automatically applied whenever you reconcile statements from matching suppliers.</p>
               <div id="rules-list" style="display:grid; gap:0.6rem;">
-                <div class="status-banner">No learned vendor rules saved yet — teach a wire-fee write-off or statement cutoff rule in Exception Q&A to persist it for future month-end closes.</div>
+                <div class="status-banner">No learned vendor rules saved yet — propose a wire-fee write-off or cutoff rule in the assistant to persist it for future month-end closes.</div>
               </div>
             </div>
           </div>
@@ -1173,20 +1166,52 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       ${resultUpgradeScript}
       const boot = JSON.parse(document.getElementById('clearrecon-bootstrap').textContent);
 
-      // Workspace identity persisted in localStorage so free 1st statement + learned vendor rules stick
+      // Workspace identity: initialized server-side via HttpOnly cookie (/api/v1/workspace/init)
       const WS_KEY = 'clearrecon_workspace_id';
-      let workspaceId = localStorage.getItem(WS_KEY);
-      if (!workspaceId) {
-        const bytes = new Uint8Array(10);
-        crypto.getRandomValues(bytes);
-        workspaceId = 'ws_' + Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-        localStorage.setItem(WS_KEY, workspaceId);
+      let workspaceId = '';
+      let workspaceVerified = false;
+      let workspaceInitPromise = null;
+
+      async function ensureWorkspaceReady() {
+        if (!workspaceInitPromise) {
+          workspaceInitPromise = fetch('/api/v1/workspace/init', {
+            method: 'POST',
+            credentials: 'same-origin',
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (data && data.ok && data.workspaceId) {
+                workspaceId = data.workspaceId;
+                workspaceVerified = true;
+                localStorage.setItem(WS_KEY, workspaceId);
+                renderEntitlement(data.entitlement);
+                renderVendorRules(data.vendorRules);
+              }
+            })
+            .catch(() => {});
+        }
+        await workspaceInitPromise;
+        if (!workspaceVerified || !workspaceId) {
+          workspaceInitPromise = null;
+          throw new Error('Could not initialize authenticated workspace. Reload and try again.');
+        }
+        return workspaceId;
       }
 
       let currentSessionId = null;
+      let currentRevision = 0;
       let currentResult = null;
       let loadedPreset = null;
       let extractedSampleCsv = null;
+      let extractedMeta = null;
+      let userEditedCutoff = false;
+      let chatIslandLoaded = false;
+      let chatIslandPromise = null;
+
+      function csvEscapeCell(val) {
+        const s = String(val == null ? '' : val);
+        return /[",\\n\\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      }
 
       const elVendor = document.getElementById('vendor-name-input');
       const elCurrency = document.getElementById('currency-select');
@@ -1206,13 +1231,52 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         location.assign('/?import=1' + (internalRun ? '&internal=1' : ''));
       });
       for (const input of [elStmt, elLedger]) input.addEventListener('input', () => { useOwn.hidden = true; });
+      if (elCutoff) elCutoff.addEventListener('change', () => { userEditedCutoff = true; });
       for (const [pickerId, targetEl] of [['stmt-file-picker', elStmt], ['ledger-file-picker', elLedger]]) {
         const picker = document.getElementById(pickerId);
         if (picker && targetEl) {
           picker.addEventListener('change', async () => {
             const f = picker.files && picker.files[0];
             if (!f) return;
+            if (/\\.xlsx$/i.test(f.name)) {
+              setStatus('Reading Excel workbook ' + f.name + '...', 'neutral');
+              try {
+                await ensureWorkspaceReady();
+                const buf = await f.arrayBuffer();
+                const resp = await fetch('/api/v1/import-file?currency=' + encodeURIComponent(elCurrency.value || 'USD'), {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    'X-Workspace-Id': workspaceId,
+                  },
+                  credentials: 'same-origin',
+                  body: buf,
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) {
+                  setStatus(data.error || 'Could not import Excel workbook.', 'error');
+                  return;
+                }
+                targetEl.value = data.csvText;
+                if (targetEl === elStmt) {
+                  extractedMeta = data.importId
+                    ? {
+                        importId: data.importId,
+                        openingBalanceCents: data.openingBalanceCents || 0,
+                        extractedClosingBalanceCents: data.extractedClosingBalanceCents,
+                      }
+                    : null;
+                  userEditedCutoff = false;
+                }
+                useOwn.hidden = true;
+                setStatus('Imported sheet "' + data.sheetName + '" from ' + f.name + ' (' + data.rowCount + ' rows). Click Reconcile statement below.', 'ok');
+              } catch {
+                setStatus('Failed to upload Excel file.', 'error');
+              }
+              return;
+            }
             targetEl.value = await f.text();
+            if (targetEl === elStmt) { extractedMeta = null; userEditedCutoff = false; }
             useOwn.hidden = true;
             setStatus('Loaded ' + f.name + ' (' + targetEl.value.split(/\\r?\\n/).filter(Boolean).length + ' lines). Click Reconcile statement below.');
           });
@@ -1331,7 +1395,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       const panels = [
         document.getElementById('panel-exceptions'),
         document.getElementById('panel-matches'),
-        document.getElementById('panel-copilot'),
+        document.getElementById('panel-assistant'),
       ];
 
       function selectTab(index, moveFocus = false) {
@@ -1344,6 +1408,105 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         panels.forEach((p, idx) => {
           if (idx === index) p.removeAttribute('hidden');
           else p.setAttribute('hidden', 'until-found');
+        });
+        if (index === 2 && currentSessionId && currentResult) {
+          mountStreamingAssistant();
+        }
+      }
+
+      async function loadChatIslandScript() {
+        if (chatIslandLoaded && window.ClearReconChat) return true;
+        if (!chatIslandPromise) {
+          chatIslandPromise = new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.type = 'module';
+            s.src = '/assets/chat-island.js';
+            s.onload = () => { chatIslandLoaded = true; resolve(true); };
+            s.onerror = () => resolve(false);
+            document.head.append(s);
+          });
+        }
+        return chatIslandPromise;
+      }
+
+      function buildDynamicStarterPrompts(result) {
+        const ccy = result.currency;
+        const prompts = [
+          'Why is ' + result.vendorName + ' off by ' + fmtMoney(result.balanceProof.targetGapCents, ccy) + '?',
+        ];
+        const firstVar = result.matches.find((m) => m.varianceCents !== 0);
+        if (firstVar) {
+          const ref = firstVar.statementLines[0]?.reference || firstVar.id;
+          prompts.push('Propose approving the ' + fmtMoney(Math.abs(firstVar.varianceCents), ccy) + ' variance on ' + ref + ' to Bank Charges');
+        }
+        const firstDup = result.unmatched.find((u) => u.kind === 'DUPLICATE_SUPPLIER_CHARGE' && !u.excludedByOverride);
+        if (firstDup) {
+          prompts.push('Propose marking duplicate charge ' + firstDup.line.reference + ' as disputed');
+        } else {
+          prompts.push('Save a vendor rule for ' + result.vendorName + ': auto-write-off variances under $15 to Bank Charges and 3-day cutoff');
+        }
+        return prompts;
+      }
+
+      async function refreshSessionFromServer(sessionId, minRevision) {
+        if (!sessionId || sessionId !== currentSessionId) return;
+        try {
+          const resp = await fetch('/api/v1/sessions/' + encodeURIComponent(sessionId), {
+            headers: { 'X-Workspace-Id': workspaceId },
+            credentials: 'same-origin',
+          });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (!data.ok || data.sessionId !== currentSessionId) return;
+          if (typeof data.revision === 'number' && data.revision < currentRevision) return;
+          if (minRevision && typeof data.revision === 'number' && data.revision < minRevision) return;
+          currentRevision = data.revision || currentRevision;
+          renderEntitlement(data.entitlement);
+          renderVendorRules(data.vendorRules);
+          renderReconciliation(data.result);
+          mountStreamingAssistant();
+        } catch {}
+      }
+
+      async function mountStreamingAssistant() {
+        if (!currentSessionId || !currentResult) return;
+        const container = document.getElementById('assistant-island-root');
+        if (!container) return;
+        const ok = await loadChatIslandScript();
+        if (!ok || !window.ClearReconChat) return;
+        const bp = currentResult.balanceProof;
+        const ccy = currentResult.currency;
+        window.ClearReconChat.mount(container, {
+          workspaceId,
+          sessionId: currentSessionId,
+          revision: currentRevision,
+          vendorName: currentResult.vendorName,
+          currency: ccy,
+          cutoffDate: currentResult.statementCutoffDate,
+          targetGapFormatted: fmtMoney(bp.targetGapCents, ccy),
+          unexplainedFormatted: fmtMoney(bp.unexplainedDiffCents, ccy),
+          unmatchedCount: currentResult.unmatched.length,
+          starterPrompts: buildDynamicStarterPrompts(currentResult),
+          onSessionUpdated: (data) => {
+            if (data.sessionId && data.sessionId !== currentSessionId) return;
+            if (typeof data.revision === 'number' && data.revision < currentRevision) return;
+            if (typeof data.revision === 'number') currentRevision = data.revision;
+            if (data.vendorRules) renderVendorRules(data.vendorRules);
+            if (data.result) {
+              renderReconciliation(data.result);
+              setStatus('Confirmed action applied (Rev ' + currentRevision + '). Reconciliation updated live.', 'ok');
+              mountStreamingAssistant();
+            }
+          },
+          onRevisionDetected: (sid, rev) => {
+            refreshSessionFromServer(sid, rev);
+          },
+        });
+      }
+
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('focus', () => {
+          if (currentSessionId) refreshSessionFromServer(currentSessionId, currentRevision);
         });
       }
 
@@ -1410,8 +1573,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           flagBtn.setAttribute('data-ops-detail', 'Format ' + result.detectedLedgerFormat + ': ' + result.unmatched.length + ' unmatched, isPennyExact=' + bp.isPennyExact);
         }
         const proofBadge = document.getElementById('proof-badge');
+        const srcStatus = result.sourceVerification?.status || 'NO_SOURCE_CLOSING';
+        const signOffLabel = result.summary?.readyForSignOff ? 'READY FOR SIGN-OFF' : ('SOURCE: ' + srcStatus);
         proofBadge.textContent = bp.isPennyExact
-          ? 'PENNY-EXACT VERIFIED (UNEXPLAINED DIFF: ' + fmtMoney(bp.unexplainedDiffCents, ccy) + ')'
+          ? 'MATH TIE-OUT: ' + fmtMoney(bp.unexplainedDiffCents, ccy) + ' UNEXPLAINED · ' + signOffLabel
           : 'CHECK VARIANCE: ' + fmtMoney(bp.unexplainedDiffCents, ccy);
 
         for (const element of document.querySelectorAll('[data-result-only]')) element.hidden = false;
@@ -1430,11 +1595,16 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           '<div class="kpi"><span class="kpi-label">' + esc(lbl) + '</span><span class="kpi-val">' + esc(val) + '</span></div>'
         ).join('');
 
+        const otherAdj = bp.otherAdjustmentsCents || 0;
+        const exclAdj = bp.excludedItemsCents || 0;
         document.getElementById('equation-strip').textContent =
           'Balance Proof: Missing (' + fmtMoney(bp.missingInvoicesCents, ccy) + ') + Duplicate Charges (' +
           fmtMoney(bp.duplicateChargesCents, ccy) + ') - Unapplied Credits (' + fmtMoney(bp.unappliedCreditsCents, ccy) +
           ') + Payments in Transit (' + fmtMoney(bp.paymentsInTransitCents, ccy) + ') + Line Variances (' +
-          fmtMoney(bp.amountVariancesCents, ccy) + ') == ' + fmtMoney(bp.explainedGapCents, ccy) +
+          fmtMoney(bp.amountVariancesCents, ccy) + ')' +
+          (otherAdj !== 0 ? ' + Opening/Other (' + fmtMoney(otherAdj, ccy) + ')' : '') +
+          (exclAdj !== 0 ? ' + Excluded (' + fmtMoney(exclAdj, ccy) + ')' : '') +
+          ' == ' + fmtMoney(bp.explainedGapCents, ccy) +
           ' (Statement ' + fmtMoney(bp.statementClosingCents, ccy) + ' - Ledger ' + fmtMoney(bp.ledgerClosingCents, ccy) + ')';
 
         // Exceptions Table
@@ -1518,10 +1688,12 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         runButtons.forEach(button => { button.disabled = true; });
         setStatus('Running 5-pass integer-cent matcher and verifying closing balance equation...', 'neutral');
         try {
+          await ensureWorkspaceReady();
           const extractedSample = statementCsv === extractedSampleCsv &&
             Object.values(boot.ledgers).some(ledger => ledger.csv === ledgerCsv);
           const resp = await fetch('/api/v1/reconcile', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: {
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
@@ -1531,10 +1703,12 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             body: JSON.stringify({
               vendorName: elVendor.value.trim() || 'Supplier',
               currency: elCurrency.value,
-              statementCutoffDate: elCutoff.value || undefined,
+              statementCutoffDate: (userEditedCutoff || (statementCsv === loadedPreset?.statementCsv && ledgerCsv === loadedPreset?.ledgerCsv)) ? (elCutoff.value || undefined) : undefined,
               forceLedgerFormat: elFormat.value === 'AUTO' ? undefined : elFormat.value,
               statementCsv,
               ledgerCsv,
+              importId: extractedMeta?.importId || undefined,
+              statementOpeningCents: extractedMeta ? extractedMeta.openingBalanceCents : undefined,
               sessionId: currentSessionId || undefined,
               isDemo: statementCsv === loadedPreset?.statementCsv && ledgerCsv === loadedPreset.ledgerCsv,
             }),
@@ -1559,9 +1733,14 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
           useOwn.hidden = !(loadedPreset && elStmt.value === loadedPreset.statementCsv && elLedger.value === loadedPreset.ledgerCsv);
           currentSessionId = data.sessionId;
+          currentRevision = data.revision || 1;
+          try { sessionStorage.setItem('clearrecon_active_session_' + workspaceId, currentSessionId); } catch {}
           renderEntitlement(data.entitlement);
           renderVendorRules(data.vendorRules);
           renderReconciliation(data.result);
+          if (tabs[2] && tabs[2].getAttribute('aria-selected') === 'true') {
+            mountStreamingAssistant();
+          }
           setStatus(data.result.summary.matchedGroupsCount + ' groups matched · ' +
             data.result.unmatched.length + ' discrepancies · ' + document.getElementById('proof-badge').textContent,
             data.result.balanceProof.isPennyExact ? 'ok' : 'error');
@@ -1617,8 +1796,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         extractFeedback.textContent = 'Extracting structured lines and verifying Opening + Lines == Closing Balance...';
 
         try {
+          await ensureWorkspaceReady();
           const resp = await fetch('/api/v1/extract-statement', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: {
               ...(internalRun ? { 'X-PiStack-Internal': '1' } : {}),
               'Content-Type': 'application/json',
@@ -1645,10 +1826,22 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           for (const l of ext.lines) {
             const dr = l.type === 'INVOICE' ? (l.amountCents / 100).toFixed(2) : '';
             const cr = l.type !== 'INVOICE' ? (l.amountCents / 100).toFixed(2) : '';
-            const desc = '"' + String(l.description || '').replace(/"/g, '""') + '"';
-            csvRows.push([l.date, l.reference, l.type, dr, cr, l.currency, desc].join(','));
+            csvRows.push([
+              csvEscapeCell(l.date),
+              csvEscapeCell(l.reference),
+              csvEscapeCell(l.type),
+              dr,
+              cr,
+              csvEscapeCell(l.currency),
+              csvEscapeCell(l.description || ''),
+            ].join(','));
           }
           elStmt.value = csvRows.join('\\n');
+          extractedMeta = {
+            importId: ext.importId || null,
+            openingBalanceCents: ext.openingBalanceCents || 0,
+            extractedClosingBalanceCents: ext.extractedClosingBalanceCents,
+          };
           extractedSampleCsv = rawText === boot.demoRawStatementText ? elStmt.value : null;
           renderEntitlement(data.entitlement);
           rawDlg.close();
@@ -1670,8 +1863,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         if (!currentSessionId && !currentResult) return;
         setStatus('Generating shareable read-only supplier dispute and missing-invoice request packet...', 'neutral');
         try {
+          await ensureWorkspaceReady();
           const resp = await fetch('/api/v1/disputes', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: {
               ...(internalRun ? { 'X-PiStack-Internal': '1' } : {}),
               'Content-Type': 'application/json',
@@ -1703,8 +1898,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         if (!currentSessionId && !currentResult) return;
         const target = document.getElementById('export-target-select').value;
         try {
+          await ensureWorkspaceReady();
           const resp = await fetch('/api/v1/export-csv', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: {
               'Content-Type': 'application/json',
               'X-Workspace-Id': workspaceId,
@@ -1729,6 +1926,8 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
             return;
           }
           const csvBlob = await resp.blob();
+          const exclCredits = Number(resp.headers.get('X-ClearRecon-Excluded-Credits') || '0');
+          const exclUnapproved = Number(resp.headers.get('X-ClearRecon-Excluded-Unapproved') || '0');
           const dlUrl = URL.createObjectURL(csvBlob);
           const a = document.createElement('a');
           a.href = dlUrl;
@@ -1737,74 +1936,63 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           a.click();
           a.remove();
           URL.revokeObjectURL(dlUrl);
-          setStatus('Downloaded ' + target + ' missing-bills and variance adjustment CSV.', 'ok');
-          setStatus('ERP CSV downloaded.', 'ok');
+          const notes = [];
+          if (exclCredits > 0) notes.push(exclCredits + ' credit/negative row(s) excluded per ' + target + ' bill import rules');
+          if (exclUnapproved > 0) notes.push(exclUnapproved + ' unapproved item(s) kept in Review Schedule');
+          setStatus('Downloaded ' + target + ' posting-authorized CSV.' + (notes.length ? ' (' + notes.join('; ') + ')' : ''), 'ok');
         } catch (err) {
           setStatus('CSV download failed: ' + (err && err.message ? err.message : String(err)), 'error');
         }
       });
 
-      // Assistant Chat & Steering
-      const chatLog = document.getElementById('chat-log');
-      const chatInput = document.getElementById('chat-input');
-
-      function appendChat(role, text) {
-        const div = document.createElement('div');
-        div.className = 'chat-msg ' + (role === 'user' ? 'chat-msg-user' : 'chat-msg-bot');
-        div.textContent = text;
-        chatLog.append(div);
-        chatLog.scrollTop = chatLog.scrollHeight;
-      }
-
-      async function sendChatMessage(message) {
-        if (!message.trim()) return;
-        if (!currentSessionId) {
-          selectTab(2, false);
-          appendChat('bot', 'Run a reconciliation or click “Load messy DHL statement vs Xero demo” first so I have a penny-verified session to inspect or apply rules to.');
+      // Close-ready Deliverable Downloads & Live Assistant Trigger
+      async function downloadPostBlob(url, payload, fallbackFilename, successMsg) {
+        await ensureWorkspaceReady();
+        const resp = await fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
+          body: JSON.stringify(payload),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          setStatus(err.error || 'Export failed.', 'error');
           return;
         }
-        appendChat('user', message);
-        chatInput.value = '';
-
-        try {
-          const resp = await fetch('/api/v1/chat', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Workspace-Id': workspaceId,
-            },
-            body: JSON.stringify({
-              sessionId: currentSessionId,
-              message,
-            }),
-          });
-          const data = await resp.json();
-          if (!resp.ok || !data.ok) {
-            appendChat('bot', data.error || 'Exception Q&A could not process that request.');
-            return;
-          }
-          appendChat('bot', data.reply);
-          renderEntitlement(data.entitlement);
-          renderVendorRules(data.vendorRules);
-          if (data.updatedResult) {
-            renderReconciliation(data.updatedResult);
-          }
-        } catch (err) {
-          appendChat('bot', 'Network error talking to Exception Q&A: ' + (err && err.message ? err.message : String(err)));
-        }
+        const blob = await resp.blob();
+        const disp = resp.headers.get('Content-Disposition') || '';
+        const fnMatch = disp.match(/filename="([^"]+)"/);
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = fnMatch ? fnMatch[1] : fallbackFilename;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(dlUrl);
+        setStatus(successMsg, 'ok');
       }
 
-      document.getElementById('chat-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        sendChatMessage(chatInput.value);
+      document.getElementById('btn-export-workpaper')?.addEventListener('click', () => {
+        if (!currentSessionId) return;
+        downloadPostBlob('/api/v1/export-workpaper', { sessionId: currentSessionId }, 'clearrecon-workpaper.xlsx', 'Downloaded formula-live 4-tab Excel tie-out workpaper (.xlsx).');
       });
 
-      for (const chip of document.querySelectorAll('[data-chip]')) {
-        chip.addEventListener('click', () => {
-          selectTab(2, false);
-          sendChatMessage(chip.getAttribute('data-chip'));
-        });
-      }
+      document.getElementById('btn-export-inquiry')?.addEventListener('click', () => {
+        if (!currentSessionId) return;
+        downloadPostBlob('/api/v1/export-inquiry-email', { sessionId: currentSessionId, companyName: 'Accounts Payable Team', includeShareLink: true }, 'clearrecon-supplier-inquiry.eml', 'Downloaded supplier-ready exception inquiry email draft (.eml).');
+      });
+
+      document.getElementById('btn-export-review-csv')?.addEventListener('click', () => {
+        if (!currentSessionId) return;
+        downloadPostBlob('/api/v1/export-csv', { sessionId: currentSessionId, target: document.getElementById('export-target-select').value, mode: 'REVIEW' }, 'clearrecon-review-schedule.csv', 'Downloaded AP exceptions review schedule (.csv).');
+      });
+
+      document.getElementById('btn-open-assistant')?.addEventListener('click', () => {
+        selectTab(2, true);
+        mountStreamingAssistant();
+        document.getElementById('panel-assistant')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
 
       const params = new URLSearchParams(location.search);
       const internalRun = ${JSON.stringify(internalQueryMarkers)}.some(name => params.getAll(name).includes("1"));
@@ -1859,8 +2047,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         button.disabled = true;
         licenseStatus.textContent = 'Verifying purchase…';
         try {
+          await ensureWorkspaceReady();
           const response = await fetch('/api/v1/billing/activate-license', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
             body: JSON.stringify(byReceipt ? { receiptId: receiptId.value.trim(), email: email.value.trim() } : { licenseKey: licenseKey.value.trim() }),
           });

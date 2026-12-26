@@ -502,15 +502,15 @@ it("handles $19 pack credit grant, idempotency, atomic single export redemption,
   // 3rd distinct statement without a second credit is blocked
   expect((await send("/api/v1/reconcile", rows("C"))).status).toBe(402);
 
-  // Concurrent exports for two DIFFERENT sessions: only ONE may redeem the single credit!
+  // Concurrent exports for two DIFFERENT sessions: ONLY bound statement B (s2) may redeem the credit!
   const [e1, e2] = await Promise.all([
     send("/api/v1/export-csv", { sessionId: s1.sessionId }),
     send("/api/v1/export-csv", { sessionId: s2.sessionId }),
   ]);
-  const statuses = [e1.status, e2.status].sort();
-  expect(statuses).toEqual([200, 402]);
-  const winnerRes = e1.status === 200 ? e1 : e2;
-  const winnerSessionId = e1.status === 200 ? s1.sessionId : s2.sessionId;
+  expect(e1.status).toBe(402);
+  expect(e2.status).toBe(200);
+  const winnerRes = e2;
+  const winnerSessionId = s2.sessionId;
   expect(winnerRes.headers.get("X-ClearRecon-Credit-Redeemed")).toBe("1");
 
   // Idempotent re-export of the SAME winning session succeeds without extra credits

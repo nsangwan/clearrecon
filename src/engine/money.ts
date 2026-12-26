@@ -8,20 +8,57 @@ export interface ParsedTallyMoney {
   drCr: "DR" | "CR" | null;
 }
 
-export function parseMoneyWithDrCr(input: string | number | null | undefined): ParsedTallyMoney {
+export interface ParsedMoneyMetadata extends ParsedTallyMoney {
+  declaredCurrencies: string[];
+}
+
+const SYMBOL_TO_CURRENCY: Record<string, string> = {
+  "€": "EUR",
+  "£": "GBP",
+  "₹": "INR",
+  "¥": "JPY",
+  "A$": "AUD",
+  "C$": "CAD",
+  "NZ$": "NZD",
+  "S$": "SGD",
+};
+
+/**
+ * Normalizes a standalone currency cell (e.g. "SEK", "CNY", "USD", "EUR", "£", "€", "₹", "A$")
+ * into an uppercase currency identifier. Accepts any 3-letter ISO code rather than a tiny whitelist.
+ */
+export function normalizeStandaloneCurrencyToken(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (SYMBOL_TO_CURRENCY[trimmed]) return SYMBOL_TO_CURRENCY[trimmed];
+  if (trimmed === "$") return "$";
+  if (/^[A-Za-z]{3}$/.test(trimmed)) return trimmed.toUpperCase();
+  return undefined;
+}
+
+export function isCurrencyCompatibleWithSettlement(declared: string, settlementCurrency: string): boolean {
+  const s = settlementCurrency.toUpperCase();
+  const d = declared.toUpperCase();
+  if (d === s) return true;
+  if (d === "$") return ["USD", "AUD", "CAD", "NZD", "SGD", "MXN", "HKD"].includes(s);
+  return false;
+}
+
+export function parseMoneyWithMetadata(input: string | number | null | undefined): ParsedMoneyMetadata {
   if (input === null || input === undefined) {
-    return { cents: 0, drCr: null };
+    return { cents: 0, drCr: null, declaredCurrencies: [] };
   }
   if (typeof input === "number") {
     if (!Number.isFinite(input)) {
       throw new Error(`Invalid monetary number: ${String(input)}`);
     }
-    return { cents: parseDecimalStringToCents(input.toFixed(6)), drCr: null };
+    return { cents: parseDecimalStringToCents(input.toFixed(6)), drCr: null, declaredCurrencies: [] };
   }
 
   let s = input.trim();
   if (s === "" || s === "-" || s === "—" || s === "–") {
-    return { cents: 0, drCr: null };
+    return { cents: 0, drCr: null, declaredCurrencies: [] };
   }
 
   let drCr: "DR" | "CR" | null = null;
@@ -31,18 +68,25 @@ export function parseMoneyWithDrCr(input: string | number | null | undefined): P
     s = s.slice(0, drCrMatch.index).trim();
   }
 
-  return { cents: parseCleanMoneyStringToCents(s), drCr };
+  const parsed = parseCleanMoneyStringWithCurrency(s);
+  return { cents: parsed.cents, drCr, declaredCurrencies: parsed.declaredCurrencies };
+}
+
+export function parseMoneyWithDrCr(input: string | number | null | undefined): ParsedTallyMoney {
+  const { cents, drCr } = parseMoneyWithMetadata(input);
+  return { cents, drCr };
 }
 
 export function parseMoneyToCents(input: string | number | null | undefined): number {
   return parseMoneyWithDrCr(input).cents;
 }
 
-function parseCleanMoneyStringToCents(raw: string): number {
+function parseCleanMoneyStringWithCurrency(raw: string): { cents: number; declaredCurrencies: string[] } {
   let s = raw.trim();
-  if (!s) return 0;
+  if (!s) return { cents: 0, declaredCurrencies: [] };
 
   let negative = false;
+  const declaredCurrencies: string[] = [];
 
   // Accounting parentheses: ($1,234.56) or (1234.56)
   if (s.startsWith("(") && s.endsWith(")")) {
@@ -50,10 +94,32 @@ function parseCleanMoneyStringToCents(raw: string): number {
     s = s.slice(1, -1).trim();
   }
 
-  // Strip currency codes & symbols ($, £, €, ₹, ¥, USD, GBP, EUR, INR, AUD, CAD, NZD, SGD)
-  s = s.replace(/^(?:USD|GBP|EUR|INR|AUD|CAD|NZD|SGD|CHF|JPY|HUF|(?:[ACS]|NZ)(?=\$))(?=\s|[$£€₹¥]|[0-9(+\-])/i, "")
-    .replace(/(?:USD|GBP|EUR|INR|AUD|CAD|NZD|SGD|CHF|JPY|HUF)$/i, "").trim()
-    .replace(/^([+-]?)[$£€₹¥]/, "$1").replace(/[$£€₹¥]$/, "").trim();
+  // Capture & strip currency codes/symbols in ONE place so monetary parsing and currency validation can NEVER diverge (B1 R25).
+  const prefixMatch = s.match(
+    /^(USD|GBP|EUR|INR|AUD|CAD|NZD|SGD|CHF|JPY|HUF|(?:A|C|S|NZ)\$)(?=\s|[$£€₹¥]|[0-9(+\-])/i
+  );
+  if (prefixMatch) {
+    const tok = prefixMatch[1].toUpperCase();
+    declaredCurrencies.push(SYMBOL_TO_CURRENCY[tok] ?? tok);
+    s = s.slice(prefixMatch[0].length).trim();
+  }
+  const suffixMatch = s.match(/(USD|GBP|EUR|INR|AUD|CAD|NZD|SGD|CHF|JPY|HUF)$/i);
+  if (suffixMatch) {
+    declaredCurrencies.push(suffixMatch[1].toUpperCase());
+    s = s.slice(0, suffixMatch.index).trim();
+  }
+  const leadSymMatch = s.match(/^([+-]?)([$£€₹¥])/);
+  if (leadSymMatch) {
+    const sym = leadSymMatch[2];
+    declaredCurrencies.push(SYMBOL_TO_CURRENCY[sym] ?? sym);
+    s = (leadSymMatch[1] + s.slice(leadSymMatch[0].length)).trim();
+  }
+  const trailSymMatch = s.match(/([$£€₹¥])$/);
+  if (trailSymMatch) {
+    const sym = trailSymMatch[1];
+    declaredCurrencies.push(SYMBOL_TO_CURRENCY[sym] ?? sym);
+    s = s.slice(0, trailSymMatch.index).trim();
+  }
   if (!/\d/.test(s)) throw new Error("Missing monetary digits");
 
   // Also handle currency-prefixed parentheses like "USD (1,234.56)" or "$(1,234.56)"
@@ -77,9 +143,9 @@ function parseCleanMoneyStringToCents(raw: string): number {
     s = s.slice(0, -1).trim();
   }
 
-  // Remove spaces and apostrophes used as thousands separators
-  s = s.replace(/[\s']/g, "");
-  if (!s) return 0;
+  // Remove spaces, straight apostrophes, and curly apostrophes (U+2019) used as thousands separators
+  s = s.replace(/[\s'’]/g, "");
+  if (!s) return { cents: 0, declaredCurrencies };
 
   // Disambiguate European vs US/UK decimal separator:
   // Case 1: Both '.' and ',' appear -> whichever appears LAST is the decimal separator.
@@ -121,7 +187,7 @@ function parseCleanMoneyStringToCents(raw: string): number {
   }
 
   const absCents = parseDecimalStringToCents(normalized);
-  return negative && absCents !== 0 ? -absCents : absCents;
+  return { cents: negative && absCents !== 0 ? -absCents : absCents, declaredCurrencies };
 }
 
 function parseDecimalStringToCents(decimalStr: string): number {

@@ -86,7 +86,7 @@ Closing Balance Due: £200.00`;
     expect(ext.balanceEquationVerified).toBe(true);
   });
 
-  it("self-heals via DETERMINISTIC_VERIFIED_FALLBACK when Workers AI hallucinates an amount failing balance proof", async () => {
+  it("preserves already-verified deterministic extraction immediately without letting Workers AI alter or hallucinate lines", async () => {
     const hallucinatingAi = {
       async run() {
         return {
@@ -111,10 +111,10 @@ Closing Balance Due: £200.00`;
       allowAi: true,
     });
 
-    expect(ext.extractionMethod).toBe("DETERMINISTIC_VERIFIED_FALLBACK");
+    expect(ext.extractionMethod).toBe("DETERMINISTIC_REGEX_PARSER");
     expect(ext.lines).toHaveLength(11);
     expect(ext.balanceEquationVerified).toBe(true);
-    expect(ext.tokensUsed).toBe(280);
+    expect(ext.tokensUsed).toBe(0);
   });
 });
 

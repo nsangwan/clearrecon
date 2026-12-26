@@ -5,9 +5,11 @@ export type LedgerSourceFormat =
   | "QUICKBOOKS_ONLINE"
   | "TALLY"
   | "ZOHO_BOOKS"
+  | "NETSUITE"
   | "GENERIC_CSV";
 
 export type MatchPass =
+  | "PASS_0_MANUAL"
   | "PASS_1_EXACT"
   | "PASS_2_REF_DISCREPANCY"
   | "PASS_3_FUZZY_REF_DATE"
@@ -24,14 +26,38 @@ export type UnmatchedKind =
   | "MISSING_IN_LEDGER"
   | "UNAPPLIED_CREDIT_NOTE"
   | "PAYMENT_IN_TRANSIT"
+  | "POST_CUTOFF_PAYMENT"
+  | "PAYMENT_REVERSAL"
   | "DUPLICATE_SUPPLIER_CHARGE"
   | "UNRECORDED_STATEMENT_PAYMENT"
   | "LEDGER_ONLY_INVOICE"
   | "LEDGER_ONLY_CREDIT";
 
+export type SourceVerificationStatus =
+  | "VERIFIED"
+  | "MISMATCH"
+  | "NO_SOURCE_CLOSING"
+  | "INCOMPLETE"
+  | "EDITED_AFTER_EXTRACTION"
+  | "USER_ASSERTED";
+
+export type CutoffProvenance = "USER_CONFIRMED" | "EXTRACTED" | "PROVISIONAL";
+
+export interface SourceVerification {
+  status: SourceVerificationStatus;
+  sourceClosingVerified: boolean;
+  importId?: string;
+  openingBalanceCents: number;
+  extractedClosingBalanceCents?: number;
+  computedClosingBalanceCents: number;
+  discrepancyCents: number;
+  notes?: string;
+}
+
 export interface SupplierStatementLine {
   id: string;
   date: string; // YYYY-MM-DD
+  invalidDate?: boolean;
   reference: string;
   normalizedRef: string;
   type: StatementLineType;
@@ -39,9 +65,10 @@ export interface SupplierStatementLine {
   amountCents: number;
   /**
    * Signed effect on AP balance owed to supplier:
-   * +amountCents for INVOICE, -amountCents for CREDIT_NOTE or PAYMENT
+   * +amountCents for INVOICE (or payment reversal), -amountCents for CREDIT_NOTE or PAYMENT
    */
   payableDeltaCents: number;
+  isReversal?: boolean;
   debitCents?: number;
   creditCents?: number;
   currency: string;
@@ -52,6 +79,7 @@ export interface SupplierStatementLine {
 export interface ApLedgerLine {
   id: string;
   date: string; // YYYY-MM-DD
+  invalidDate?: boolean;
   reference: string;
   normalizedRef: string;
   type: StatementLineType;
@@ -59,9 +87,10 @@ export interface ApLedgerLine {
   amountCents: number;
   /**
    * Signed effect on AP balance owed to supplier:
-   * +amountCents for INVOICE (Bill), -amountCents for CREDIT_NOTE or PAYMENT
+   * +amountCents for INVOICE (Bill) or payment reversal, -amountCents for CREDIT_NOTE or PAYMENT
    */
   payableDeltaCents: number;
+  isReversal?: boolean;
   currency: string;
   description?: string;
   vendorName?: string;
@@ -85,8 +114,82 @@ export interface VendorRule {
   updatedAt: string;
 }
 
+export type ReconciliationOverrideKind =
+  | "MANUAL_MATCH"
+  | "APPROVE_VARIANCE"
+  | "EXCLUDE_ITEM"
+  | "APPROVE_BILL"
+  | "APPROVE_CREDIT";
+
+export interface ReconciliationOverride {
+  id: string;
+  kind: ReconciliationOverrideKind;
+  /** For MANUAL_MATCH / APPROVE_VARIANCE */
+  statementLineIds?: string[];
+  ledgerLineIds?: string[];
+  /** Stable match fingerprint for APPROVE_VARIANCE */
+  matchKey?: string;
+  expectedVarianceCents?: number;
+  currency?: string;
+  /** For EXCLUDE_ITEM / APPROVE_BILL / APPROVE_CREDIT */
+  side?: "STATEMENT" | "LEDGER";
+  lineId?: string;
+  reason?: "PRIOR_PERIOD_BF" | "DISPUTED_DUPLICATE" | "OTHER";
+  /** GL account & tax code for posting-authorized items */
+  account?: string;
+  taxCode?: string;
+  note: string;
+  createdAt: string;
+  /** Soft-reversal linkage (append-only audit invariant) */
+  reversedAt?: string;
+  reversedByEventId?: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  sessionId: string;
+  revision: number;
+  actor: string;
+  channel: "AGENT_CONFIRMED" | "REST_API" | "LEGACY_CHAT" | "SYSTEM";
+  action: string;
+  affectedLineIds: string[];
+  beforeCents?: number;
+  afterCents?: number;
+  account?: string;
+  policyId?: string;
+  note: string;
+  reversedEventId?: string;
+  createdAt: string;
+}
+
+export type PendingActionPayloadValue = string | number | boolean | string[] | null | undefined;
+
+export interface PendingAction {
+  actionId: string;
+  workspaceId: string;
+  sessionId: string;
+  expectedRevision: number;
+  actionType:
+    | "MANUAL_MATCH"
+    | "APPROVE_VARIANCE"
+    | "EXCLUDE_ITEM"
+    | "APPROVE_BILL"
+    | "APPROVE_CREDIT"
+    | "SAVE_VENDOR_RULE"
+    | "UNDO_OVERRIDE"
+    | "CREATE_DISPUTE_PACKET";
+  payload: Record<string, PendingActionPayloadValue>;
+  payloadHash: string;
+  previewSummary: string;
+  proposedBy: "AGENT" | "USER";
+  expiresAt: number;
+  status: "PENDING" | "CONFIRMED" | "CANCELLED";
+  createdAt: string;
+}
+
 export interface MatchGroup {
   id: string;
+  matchKey: string;
   pass: MatchPass;
   statementLineIds: string[];
   ledgerLineIds: string[];
@@ -107,6 +210,13 @@ export interface MatchGroup {
     account: string;
     amountCents: number;
   };
+  approvedByOverride?: {
+    overrideId: string;
+    account: string;
+    taxCode?: string;
+    note: string;
+    amountCents: number;
+  };
 }
 
 export interface UnmatchedItem {
@@ -123,6 +233,17 @@ export interface UnmatchedItem {
     daysFromCutoff: number;
     cutoffDate: string;
   };
+  excludedByOverride?: {
+    overrideId: string;
+    reason: "PRIOR_PERIOD_BF" | "DISPUTED_DUPLICATE" | "OTHER";
+    note: string;
+  };
+  approvedForPosting?: {
+    overrideId: string;
+    account: string;
+    taxCode?: string;
+    note: string;
+  };
 }
 
 export interface BalanceProof {
@@ -135,27 +256,23 @@ export interface BalanceProof {
   targetGapCents: number;
   /** Net matched ledger items payable total */
   matchedTotalCents: number;
-  /** Unmatched MISSING_IN_LEDGER invoices (+cents) */
+  /** Active unmatched MISSING_IN_LEDGER invoices (+cents) */
   missingInvoicesCents: number;
-  /** Unmatched DUPLICATE_SUPPLIER_CHARGE (+cents) */
+  /** Active unmatched DUPLICATE_SUPPLIER_CHARGE (+cents) */
   duplicateChargesCents: number;
-  /** Unmatched UNAPPLIED_CREDIT_NOTE (+cents magnitude; subtracted in equation) */
+  /** Active unmatched UNAPPLIED_CREDIT_NOTE (+cents magnitude; subtracted in equation) */
   unappliedCreditsCents: number;
-  /** Unmatched PAYMENT_IN_TRANSIT (+cents magnitude; added to ledger-to-statement bridge) */
+  /** Active unmatched PAYMENT_IN_TRANSIT (+cents magnitude; added to ledger-to-statement bridge) */
   paymentsInTransitCents: number;
   /** Sum of (statementNetCents - ledgerNetCents) across all matched groups */
   amountVariancesCents: number;
-  /** Any remaining edge unmatched items + opening balance delta so equation holds universally */
+  /** Signed sum of gapContributionCents for EXCLUDE_ITEM overrides (counted once!) */
+  excludedItemsCents: number;
+  /** Any remaining active unmatched items + opening balance delta so equation holds universally */
   otherAdjustmentsCents: number;
-  /**
-   * Reconstructed Statement Closing Balance:
-   * matchedTotalCents + missingInvoicesCents + duplicateChargesCents - unappliedCreditsCents + amountVariancesCents + statementOpeningAndOtherCents
-   */
+  /** Reconstructed Statement Closing Balance */
   reconstructedStatementClosingCents: number;
-  /**
-   * Reconstructed Gap (Statement Closing - Ledger Closing):
-   * missingInvoicesCents + duplicateChargesCents - unappliedCreditsCents + paymentsInTransitCents + amountVariancesCents + otherAdjustmentsCents
-   */
+  /** Reconstructed Gap (Statement Closing - Ledger Closing) */
   explainedGapCents: number;
   /** Must equal 0 for penny-exact proof */
   unexplainedDiffCents: number;
@@ -167,30 +284,43 @@ export interface ReconciliationSummary {
   totalStatementLines: number;
   totalLedgerLines: number;
   matchedGroupsCount: number;
+  manualMatchesCount: number;
   exactMatchesCount: number;
   discrepancyMatchesCount: number;
   fuzzyMatchesCount: number;
   splitPaymentMatchesCount: number;
   autoWrittenOffCount: number;
   autoWrittenOffCents: number;
+  approvedVariancesCount: number;
+  excludedItemsCount: number;
+  postCutoffItemsCount: number;
+  excludedVendorLinesCount: number;
   missingInLedgerCount: number;
   unappliedCreditsCount: number;
   paymentsInTransitCount: number;
   duplicateChargesCount: number;
   cutoffExplainedPaymentsCount: number;
+  unresolvedExceptionsCount: number;
+  readyForSignOff: boolean;
 }
 
 export interface ReconciliationResult {
   vendorName: string;
   currency: string;
   statementCutoffDate: string;
+  cutoffProvenance: CutoffProvenance;
   detectedLedgerFormat: LedgerSourceFormat;
+  sourceVerification?: SourceVerification;
   appliedRule?: VendorRule;
+  overrides: ReconciliationOverride[];
   matches: MatchGroup[];
   unmatched: UnmatchedItem[];
+  postCutoffItems: ApLedgerLine[];
+  excludedVendorLines: ApLedgerLine[];
   balanceProof: BalanceProof;
   summary: ReconciliationSummary;
   warnings: string[];
 }
 
-export type CsvExportTarget = "XERO" | "QUICKBOOKS_ONLINE" | "TALLY";
+export type CsvExportTarget = "XERO" | "QUICKBOOKS_ONLINE" | "TALLY" | "NETSUITE";
+export type CsvExportMode = "POSTING" | "REVIEW";

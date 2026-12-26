@@ -694,8 +694,14 @@ export function normalizeReconciliationArgs(input: Fields): Fields {
   if (typeof args.ledgerCsv !== "string" || !args.ledgerCsv.trim()) args.ledgerCsv = args.ledgerRawText;
   const ledgerRows = args.ledgerLines as RawLineInput[] | undefined;
   const statementRows = args.statementLines as RawLineInput[] | undefined;
-  args.vendorName ??= ledgerRows?.find(row => row.vendorName)?.vendorName
-    ?? statementRows?.find(row => row.vendorName)?.vendorName;
+  const distinctVendors = new Set(
+    [...(ledgerRows ?? []), ...(statementRows ?? [])]
+      .map((r) => (typeof r.vendorName === "string" ? r.vendorName.trim() : ""))
+      .filter(Boolean)
+  );
+  if (!args.vendorName && distinctVendors.size === 1) {
+    args.vendorName = [...distinctVendors][0];
+  }
   if (args.isSample !== undefined) args.isSample = sampleFlag(args.isSample);
   return args;
 }
@@ -754,9 +760,12 @@ export function normalizeJsonStatementLines(
               : "INVOICE";
     const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
 
+    const normDate = normalizeDate(it.date);
+    const invalidDate = Boolean(typeof it.date === "string" && it.date.trim()) && normDate === "1970-01-01";
     out.push({
       id: it.id || `stmt-${i + 1}`,
-      date: normalizeDate(it.date),
+      date: normDate,
+      ...(invalidDate ? { invalidDate: true } : {}),
       reference,
       normalizedRef: normalizeInvoiceRef(reference),
       type,
@@ -809,10 +818,13 @@ export function normalizeJsonLedgerLines(
               : "INVOICE";
     const payableDeltaCents = type === "INVOICE" ? amountCents : -amountCents;
 
+    const normDate = normalizeDate(it.date);
+    const invalidDate = Boolean(typeof it.date === "string" && it.date.trim()) && normDate === "1970-01-01";
     out.push({
       vendorName: it.vendorName,
       id: it.id || `led-${i + 1}`,
-      date: normalizeDate(it.date),
+      date: normDate,
+      ...(invalidDate ? { invalidDate: true } : {}),
       reference,
       normalizedRef: normalizeInvoiceRef(reference),
       type,

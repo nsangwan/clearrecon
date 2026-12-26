@@ -3,17 +3,20 @@ import { checkedClosing, checkSource, ImportError, importHelp } from "../engine/
 import { parseMoneyToCents, parseMoneyWithDrCr } from "../engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
 import { parseLedgerCsv, parseStatementCsv, type ParsedLedgerResult } from "../engine/parsers";
-import type { LedgerSourceFormat, StatementLineType, SupplierStatementLine } from "../engine/types";
+import type { LedgerSourceFormat, SourceVerificationStatus, StatementLineType, SupplierStatementLine } from "../engine/types";
 
 export interface ExtractedStatementPayload {
+  importId?: string;
   vendorName?: string;
   currency: string;
   statementCutoffDate?: string;
   openingBalanceCents: number;
+  openingBalanceExplicit?: boolean;
   extractedClosingBalanceCents?: number;
   computedClosingBalanceCents: number;
   balanceDiscrepancyCents: number;
   balanceEquationVerified: boolean;
+  sourceVerificationStatus: SourceVerificationStatus;
   extractionMethod:
     | "WORKERS_AI_LLAMA_3_3_70B"
     | "DETERMINISTIC_MT940"
@@ -23,6 +26,39 @@ export interface ExtractedStatementPayload {
   tokensUsed: number;
   lines: SupplierStatementLine[];
   warnings: string[];
+  unparsedTransactionRows?: number;
+}
+
+function isAgingSummaryHeader(line: string): boolean {
+  let hits = 0;
+  if (/\bcurrent\b/i.test(line)) hits++;
+  if (/\b(?:1\s*[-–]\s*30|0\s*[-–]\s*30|30\s*days?)\b/i.test(line)) hits++;
+  if (/\b(?:31\s*[-–]\s*60|60\s*days?)\b/i.test(line)) hits++;
+  if (/\b(?:61\s*[-–]\s*90|90\s*days?)\b/i.test(line)) hits++;
+  if (/\b(?:90\+|over\s+90|91\+|120\+?)\b/i.test(line)) hits++;
+  return hits >= 3;
+}
+
+function isPageHeaderNoise(line: string): boolean {
+  return (
+    /^page\s+\d+\s+of\s+\d+\b/i.test(line) ||
+    /^statement\s+of\s+account\b.*\bcontinued\b/i.test(line)
+  );
+}
+
+function computeVerificationStatus(
+  extractedClosingCents: number | undefined,
+  computedClosingCents: number,
+  hasLines: boolean
+): { status: SourceVerificationStatus; verified: boolean } {
+  if (!hasLines) return { status: "INCOMPLETE", verified: false };
+  if (extractedClosingCents === undefined) {
+    return { status: "NO_SOURCE_CLOSING", verified: false };
+  }
+  if (extractedClosingCents === computedClosingCents) {
+    return { status: "VERIFIED", verified: true };
+  }
+  return { status: "MISMATCH", verified: false };
 }
 
 function inferCurrencyFromText(rawText: string, fallback = "USD"): string {
@@ -59,38 +95,94 @@ function inferCutoffFromText(rawText: string): string | undefined {
   return undefined;
 }
 
+function extractBalanceFromLabeledLine(line: string, labelRegex: RegExp, ledger: boolean): number | undefined {
+  const labelMatch = line.match(labelRegex);
+  if (!labelMatch || labelMatch.index === undefined) return undefined;
+  let tail = line.slice(labelMatch.index + labelMatch[0].length);
+  // Strip recognized date metadata and connector words (as of, on, at, dated) so years/days are never parsed as money.
+  // B1 (R17): NEVER strip a leading minus sign attached to a monetary value (e.g. "-€150,00" or "-150.00")!
+  // Only strip a hyphen when it is clearly a presentation separator followed by whitespace (" - ").
+  tail = tail
+    .replace(/\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, " ")
+    .replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b/g, " ")
+    .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}\b/gi, " ")
+    .replace(/\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+\d{2,4}\b/gi, " ")
+    .replace(/^(?:\s+|\(\s*\)|[:—–=,]|-(?=\s)|\b(?:as\s+of|on|at|dated|for|is|was)\b)+/gi, "")
+    .replace(/[\u00A0\u202F ]+/g, " ")
+    .trim();
+  if (!tail || !/\d/.test(tail)) return undefined;
+  // Validate the ENTIRE remaining monetary field via parseMoneyWithDrCr (never match a partial suffix inside a malformed field like €1_150,00!).
+  try {
+    const parsed = parseMoneyWithDrCr(tail);
+    return parsed.drCr === (ledger ? "DR" : "CR") ? -Math.abs(parsed.cents) : parsed.cents;
+  } catch {
+    return undefined;
+  }
+}
+
 function extractOpeningAndClosingTotals(rawText: string, ledger: boolean): {
   openingCents: number;
+  openingExplicit: boolean;
+  unparseableOpening: boolean;
   closingCents?: number;
+  unparseableClosing: boolean;
 } {
-  let openingCents = 0;
+  const openingValues = new Set<number>();
+  const explicitClosingValues = new Set<number>();
+  const genericDueValues = new Set<number>();
+  let unparseableOpening = false;
+  let unparseableClosing = false;
+
+  const openLabel = /\b(?:Opening\s+Balance|Balance\s+Brought\s+Forward|Balance\s+B\/F)\b/i;
+  // B2 (R17): Give explicit closing-balance labels strict precedence over generic payment-demand labels ("Total Due"),
+  // keep malformed flags sticky, and detect conflicting values across repeated labels.
+  const explicitCloseLabel = /\b(?:Closing\s+Balance(?:\s+Due)?|Ending\s+Balance|Balance\s+C\/F)\b/i;
+  const genericDueLabel = /\b(?:Statement\s+Total\s+Due|Total\s+Amount\s+Due|Total\s+Due)\b/i;
+
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (openLabel.test(line)) {
+      const parsedOpen = extractBalanceFromLabeledLine(line, openLabel, ledger);
+      if (parsedOpen !== undefined) {
+        openingValues.add(parsedOpen);
+      } else {
+        unparseableOpening = true;
+      }
+    }
+    if (explicitCloseLabel.test(line)) {
+      const parsedClose = extractBalanceFromLabeledLine(line, explicitCloseLabel, ledger);
+      if (parsedClose !== undefined) {
+        explicitClosingValues.add(parsedClose);
+      } else {
+        unparseableClosing = true;
+      }
+    } else if (genericDueLabel.test(line)) {
+      const parsedDue = extractBalanceFromLabeledLine(line, genericDueLabel, ledger);
+      if (parsedDue !== undefined) {
+        genericDueValues.add(parsedDue);
+      } else {
+        unparseableClosing = true;
+      }
+    }
+  }
+
+  if (openingValues.size > 1) unparseableOpening = true;
+  const openingExplicit = openingValues.size === 1 && !unparseableOpening;
+  const openingCents = openingExplicit ? [...openingValues][0] : 0;
+
   let closingCents: number | undefined;
-
-  const openMatch = rawText.match(
-    /(?:Opening\s+Balance|Balance\s+Brought\s+Forward|Balance\s+B\/F)[^\n\d(-]*([-(]?[$£€₹]?\s*[\d,]+(?:\.\d{1,2})?\)?(?:\s*(?:DR|CR))?)/i
-  );
-  if (openMatch && openMatch[1]) {
-    try {
-      const parsed = parseMoneyWithDrCr(openMatch[1]);
-      openingCents = parsed.drCr === (ledger ? "DR" : "CR") ? -Math.abs(parsed.cents) : parsed.cents;
-    } catch {
-      openingCents = 0;
-    }
+  if (explicitClosingValues.size > 1) {
+    unparseableClosing = true;
+  } else if (explicitClosingValues.size === 1) {
+    closingCents = [...explicitClosingValues][0];
+  } else if (genericDueValues.size > 1) {
+    unparseableClosing = true;
+  } else if (genericDueValues.size === 1) {
+    closingCents = [...genericDueValues][0];
   }
 
-  const closeMatch = rawText.match(
-    /(?:Closing\s+Balance(?:\s+Due)?|Ending\s+Balance|Total\s+(?:Amount\s+)?Due|Balance\s+C\/F|Statement\s+Total\s+Due)[^\n\d(-]*([-(]?[$£€₹]?\s*[\d,]+(?:\.\d{1,2})?\)?(?:\s*(?:DR|CR))?)/i
-  );
-  if (closeMatch && closeMatch[1]) {
-    try {
-      const parsed = parseMoneyWithDrCr(closeMatch[1]);
-      closingCents = parsed.drCr === (ledger ? "DR" : "CR") && parsed.cents > 0 ? -parsed.cents : parsed.cents;
-    } catch {
-      closingCents = undefined;
-    }
-  }
-
-  return { openingCents, closingCents };
+  return { openingCents, openingExplicit, unparseableOpening, closingCents, unparseableClosing };
 }
 
 /**
@@ -106,9 +198,10 @@ export function extractStatementDeterministic(
 export function parseLedgerInput(
   text: string,
   format?: LedgerSourceFormat,
-  currency = "USD"
+  currency = "USD",
+  targetVendorName?: string
 ): ParsedLedgerResult {
-  const parsed = parseLedgerCsv(text, format, currency);
+  const parsed = parseLedgerCsv(text, format, currency, targetVendorName);
   if (parsed.lines.length) return parsed;
 
   const extracted = extractTransactions(text, currency, true);
@@ -123,12 +216,43 @@ export function parseLedgerInput(
   };
 }
 
+const UTF8_ENCODER = new TextEncoder();
+export function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).length;
+}
+
+function looksLikeUnparsedTransactionRow(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.length < 6) return false;
+  // Require at least one digit (covers currency symbols, ISO codes, decimals, and bare whole numbers like "50").
+  if (!/\d/.test(trimmed)) return false;
+  // Ignore obvious non-transaction metadata lines (page numbers, phone/fax/tax IDs, postal codes, pure headers).
+  if (
+    /^(?:page\s+\d+|tel(?:ephone)?|phone|fax|gstin|vat|tin|abn|ein|iban|swift|bic|account\s*(?:no|number|#)|statement\s*(?:date|period|no|#))\b/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  // Any skipped row containing a transaction keyword, document reference, or date alongside a number is an unresolved candidate.
+  const hasTxnSignal =
+    /\b(?:invoice|inv|bill|credit\s*(?:note|memo)|debit\s*note|payment|pmt|pay|wire|ach|eft|cheque|check|remittance|receipt|charge|refund)\b/i.test(
+      trimmed
+    ) ||
+    /\b(?:INV|CM|CN|CRN|PMT|CHK|ACH)[-_#]?\d+\b/i.test(trimmed) ||
+    /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})\b/i.test(
+      trimmed
+    );
+  return hasTxnSignal;
+}
+
 function extractTransactions(rawText: string, defaultCurrency: string, ledger: boolean): ExtractedStatementPayload {
   checkSource(rawText);
   const currency = inferCurrencyFromText(rawText, defaultCurrency);
   const vendorName = inferVendorFromText(rawText);
   const statementCutoffDate = inferCutoffFromText(rawText);
-  const { openingCents, closingCents } = extractOpeningAndClosingTotals(rawText, ledger);
+  const { openingCents, openingExplicit, unparseableOpening, closingCents, unparseableClosing } =
+    extractOpeningAndClosingTotals(rawText, ledger);
 
   // Check if input is actually delimited CSV or TSV first
   const nonEmptyLines = rawText
@@ -148,19 +272,37 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
       }
       const currencies = new Set(csvParsed.lines.map(line => line.currency));
       if (currencies.size !== 1) throw new ImportError("Split the table by currency. " + importHelp);
+      let ver = computeVerificationStatus(close, computed, csvParsed.lines.length > 0);
+      const tabularWarnings = [...csvParsed.warnings];
+      if (unparseableOpening) {
+        tabularWarnings.push(
+          "Incomplete statement coverage: labeled opening balance could not be parsed unambiguously. Source verification withheld."
+        );
+        ver = { verified: false, status: "INCOMPLETE" };
+      }
+      if (unparseableClosing || csvParsed.hasIncompleteControlTotals) {
+        if (unparseableClosing) {
+          tabularWarnings.push(
+            "Incomplete statement coverage: labeled closing balance could not be parsed unambiguously. Source verification withheld."
+          );
+        }
+        ver = { verified: false, status: "INCOMPLETE" };
+      }
       return {
         vendorName,
         currency: csvParsed.lines[0].currency,
         statementCutoffDate,
         openingBalanceCents: open,
+        openingBalanceExplicit: openingExplicit || csvParsed.openingBalanceCents !== 0,
         extractedClosingBalanceCents: close,
         computedClosingBalanceCents: computed,
         balanceDiscrepancyCents: diff,
-        balanceEquationVerified: close !== undefined ? diff === 0 : csvParsed.lines.length > 0,
+        balanceEquationVerified: ver.verified,
+        sourceVerificationStatus: ver.status,
         extractionMethod: mt940Tag.test(rawText) ? "DETERMINISTIC_MT940" : "DETERMINISTIC_TABULAR_CSV",
         tokensUsed: 0,
         lines: csvParsed.lines,
-        warnings: csvParsed.warnings,
+        warnings: tabularWarnings,
       };
     }
   }
@@ -173,7 +315,25 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[\s./-][A-Za-z]{3,9}[\s./,-]+\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\s+(.+)$/;
 
   let seq = 1;
+  let skipNextAgingRow = false;
+  let unparsedTransactionRows = 0;
+  const unparsedSamples: string[] = [];
   for (const rawLine of nonEmptyLines) {
+    if (isPageHeaderNoise(rawLine)) {
+      continue;
+    }
+    if (isAgingSummaryHeader(rawLine)) {
+      skipNextAgingRow = true;
+      continue;
+    }
+    if (skipNextAgingRow) {
+      skipNextAgingRow = false;
+      // Only skip the immediate numeric aging bucket row if it has >= 3 monetary tokens and no date prefix
+      const amtTokens = rawLine.match(/[$£€₹]?\s*\d[\d,]*\.\d{2}/g);
+      if (amtTokens && amtTokens.length >= 3 && !datePrefixRegex.test(rawLine)) {
+        continue;
+      }
+    }
     if (
       /\b(?:opening\s+balance|closing\s+balance|ending\s+balance|balance\s+b\/f|balance\s+c\/f|statement\s+cutoff)\b/i.test(
         rawLine
@@ -187,9 +347,21 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     const compact = (dm?.[2] ?? rawLine).match(
       /^(?:(Invoice|Bill|Payment|Credit Note)\s+)?([A-Za-z#][A-Za-z_#/-]*\d[\w#/-]*)(?:\s*[:—–-]\s*|\s+)((?:(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF)\s+)?[+-]?\(?[$£€₹¥]?\s*\d+(?:[.,]\d{2,3})*(?:[.,]\d{1,2})?\)?(?:\s*(?:USD|EUR|GBP|INR|AUD|CAD|NZD|SGD|CHF))?(?:\s+(?:DR|CR)\.?)?)$/i
     );
-    if (!dm && !compact) continue;
+    if (!dm && !compact) {
+      if (looksLikeUnparsedTransactionRow(rawLine)) {
+        unparsedTransactionRows++;
+        if (unparsedSamples.length < 3) unparsedSamples.push(rawLine.slice(0, 80));
+      }
+      continue;
+    }
     const normDate = normalizeDate(dm?.[1]);
-    if (dm && normDate === "1970-01-01") continue;
+    if (dm && normDate === "1970-01-01") {
+      if (looksLikeUnparsedTransactionRow(rawLine)) {
+        unparsedTransactionRows++;
+        if (unparsedSamples.length < 3) unparsedSamples.push(rawLine.slice(0, 80));
+      }
+      continue;
+    }
 
     let rest = dm?.[2].trim() ?? rawLine;
 
@@ -203,7 +375,13 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
       rest = compact[2];
     } else {
       const trailingMatch = rest.match(amountRegex);
-      if (!trailingMatch) continue;
+      if (!trailingMatch) {
+        if (looksLikeUnparsedTransactionRow(rawLine)) {
+          unparsedTransactionRows++;
+          if (unparsedSamples.length < 3) unparsedSamples.push(rawLine.slice(0, 80));
+        }
+        continue;
+      }
       amountToken = trailingMatch[1].trim();
       rest = rest.slice(0, trailingMatch.index).trim();
     }
@@ -226,6 +404,10 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     try {
       parsedAmt = parseMoneyWithDrCr(effectiveAmountToken);
     } catch {
+      if (looksLikeUnparsedTransactionRow(rawLine)) {
+        unparsedTransactionRows++;
+        if (unparsedSamples.length < 3) unparsedSamples.push(rawLine.slice(0, 80));
+      }
       continue;
     }
     const amountCents = Math.abs(parsedAmt.cents);
@@ -286,7 +468,27 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
   const computedClosing =
     openingCents + lines.reduce((acc, l) => acc + l.payableDeltaCents, 0);
   const discrepancy = closingCents !== undefined ? closingCents - computedClosing : 0;
-  const verified = closingCents !== undefined ? discrepancy === 0 : lines.length > 0;
+  let ver = computeVerificationStatus(closingCents, computedClosing, lines.length > 0);
+
+  if (unparseableOpening) {
+    warnings.push(
+      "Incomplete statement coverage: labeled opening balance could not be parsed unambiguously. Source verification withheld."
+    );
+    ver = { verified: false, status: "INCOMPLETE" };
+  }
+  if (unparseableClosing) {
+    warnings.push(
+      "Incomplete statement coverage: labeled closing balance could not be parsed unambiguously. Source verification withheld."
+    );
+    ver = { verified: false, status: "INCOMPLETE" };
+  }
+
+  if (unparsedTransactionRows > 0) {
+    warnings.push(
+      `Incomplete statement coverage: ${unparsedTransactionRows} transaction-like row(s) could not be parsed (${unparsedSamples.join(" | ")}). Source verification withheld.`
+    );
+    ver = { verified: false, status: "INCOMPLETE" };
+  }
 
   if (lines.length === 0) {
     warnings.push("No structured statement lines matched deterministic date/amount patterns.");
@@ -301,14 +503,17 @@ function extractTransactions(rawText: string, defaultCurrency: string, ledger: b
     currency,
     statementCutoffDate,
     openingBalanceCents: openingCents,
+    openingBalanceExplicit: openingExplicit,
     extractedClosingBalanceCents: closingCents,
     computedClosingBalanceCents: computedClosing,
     balanceDiscrepancyCents: discrepancy,
-    balanceEquationVerified: verified,
+    balanceEquationVerified: ver.verified,
+    sourceVerificationStatus: ver.status,
     extractionMethod: "DETERMINISTIC_REGEX_PARSER",
     tokensUsed: 0,
     lines,
     warnings,
+    unparsedTransactionRows,
   };
 }
 
@@ -340,6 +545,19 @@ export interface WorkersAiRunner {
  * monthly token cap, then enforces 100% deterministic integer-cent balance-equation verification with
  * automatic fallback to our deterministic tabular/regex parser!
  */
+export const MAX_AI_EXTRACTION_BYTES = 4_000;
+export const AI_EXTRACTION_MAX_OUTPUT_TOKENS = 1_800;
+const AI_EXTRACTION_PROMPT_FRAMING_BYTES = 1_100;
+
+/**
+ * Byte-based upper-bound token reservation for unstructured statement extraction.
+ * Uses UTF-8 byte length (1 byte = 1 token worst-case in byte-level BPE) + prompt/framing bytes + max_tokens output cap.
+ */
+export function estimateExtractionReservationTokens(rawText: string): number {
+  const effectiveBytes = Math.min(utf8ByteLength(rawText), MAX_AI_EXTRACTION_BYTES);
+  return AI_EXTRACTION_PROMPT_FRAMING_BYTES + effectiveBytes + AI_EXTRACTION_MAX_OUTPUT_TOKENS;
+}
+
 export async function extractUnstructuredStatement(options: {
   rawText: string;
   defaultCurrency?: string;
@@ -349,18 +567,24 @@ export async function extractUnstructuredStatement(options: {
   const defaultCurrency = (options.defaultCurrency || "USD").toUpperCase();
   const deterministic = extractStatementDeterministic(options.rawText, defaultCurrency);
 
-  // If input is already a clean tabular CSV/TSV with verified balance, no need to burn AI tokens
+  // B1 (R11): Whenever deterministic extraction (CSV, MT940, or regex) has independently verified
+  // source coverage and balance equation, return it immediately — never burn AI tokens or allow AI to alter verified facts.
   if (
-    (deterministic.extractionMethod === "DETERMINISTIC_TABULAR_CSV" || deterministic.extractionMethod === "DETERMINISTIC_MT940") &&
     deterministic.lines.length > 0 &&
-    deterministic.balanceEquationVerified
+    deterministic.balanceEquationVerified &&
+    deterministic.sourceVerificationStatus === "VERIFIED"
   ) {
     return deterministic;
   }
 
-  // Do not let the model turn an empty table or a truncated prefix into a successful import.
-  if (!options.ai || options.allowAi === false || !/\d/.test(options.rawText) ||
-      options.rawText.length > 14_000 || /^(?:date|reference|ref|invoice)[,;\t]/im.test(options.rawText)) {
+  // Never pass a truncated statement to Workers AI (B1: prevents omitting offsetting transactions while still returning VERIFIED).
+  if (
+    !options.ai ||
+    options.allowAi === false ||
+    !/\d/.test(options.rawText) ||
+    utf8ByteLength(options.rawText) > MAX_AI_EXTRACTION_BYTES ||
+    /^(?:date|reference|ref|invoice)[,;\t]/im.test(options.rawText)
+  ) {
     return deterministic;
   }
 
@@ -387,17 +611,18 @@ Rules:
 - Use "INVOICE" for bills/charges/debits, "CREDIT_NOTE" for credit memos/returns, "PAYMENT" for payments/wires/remittances.
 - Never omit duplicate invoice lines if the vendor listed them twice.`;
 
-  const clippedText = options.rawText.slice(0, 14_000);
-  const estimatedInputTokens = Math.ceil((systemPrompt.length + clippedText.length) / 4);
+  const fullText = options.rawText;
+  const conservativeInputTokens = utf8ByteLength(systemPrompt) + utf8ByteLength(fullText) + 200;
+  let capturedTokensUsed = 0;
 
   try {
     const rawResp = await options.ai.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
       messages: [
         { role: "system", content: systemPrompt },
-        { role: "user", content: clippedText },
+        { role: "user", content: fullText },
       ],
       temperature: 0,
-      max_tokens: 2048,
+      max_tokens: AI_EXTRACTION_MAX_OUTPUT_TOKENS,
     });
 
     const respObj =
@@ -408,10 +633,12 @@ Rules:
       typeof respObj.response === "string"
         ? respObj.response
         : JSON.stringify(respObj.response ?? "");
-    const tokensUsed =
+    // Capture billable usage immediately after provider execution so malformed JSON / validation throws never discard it (H2).
+    capturedTokensUsed =
       typeof respObj.usage?.total_tokens === "number" && respObj.usage.total_tokens > 0
-        ? respObj.usage.total_tokens
-        : estimatedInputTokens + Math.ceil(textOut.length / 4);
+        ? Math.trunc(respObj.usage.total_tokens)
+        : conservativeInputTokens + utf8ByteLength(textOut);
+    const tokensUsed = capturedTokensUsed;
 
     const jsonMatch = textOut.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
@@ -427,14 +654,23 @@ Rules:
 
     const parsed = JSON.parse(jsonMatch[0]) as AiExtractionJson;
     const currency = (parsed.currency || deterministic.currency || defaultCurrency).toUpperCase();
+    // B2/H1 (R12): Independently extracted deterministic opening/closing balances are authoritative —
+    // including an explicit $0.00 opening balance! Never let AI replace explicit opening or invent opening when deterministic parsed lines.
     const openingBalanceCents =
-      parsed.openingBalance !== undefined
-        ? parseMoneyToCents(parsed.openingBalance)
-        : deterministic.openingBalanceCents;
+      deterministic.openingBalanceExplicit || deterministic.openingBalanceCents !== 0 || deterministic.lines.length > 0
+        ? deterministic.openingBalanceCents
+        : parsed.openingBalance !== undefined
+          ? parseMoneyToCents(parsed.openingBalance)
+          : 0;
+    const authoritativeClosingCents = deterministic.extractedClosingBalanceCents;
+    const aiParsedClosingCents =
+      parsed.closingBalance !== undefined ? parseMoneyToCents(parsed.closingBalance) : undefined;
     const extractedClosingBalanceCents =
-      parsed.closingBalance !== undefined
-        ? parseMoneyToCents(parsed.closingBalance)
-        : deterministic.extractedClosingBalanceCents;
+      authoritativeClosingCents !== undefined
+        ? authoritativeClosingCents
+        : deterministic.lines.length === 0
+          ? aiParsedClosingCents
+          : undefined;
 
     const aiLines: SupplierStatementLine[] = [];
     for (let i = 0; i < (parsed.lines ?? []).length; i++) {
@@ -474,8 +710,8 @@ Rules:
       extractedClosingBalanceCents !== undefined
         ? extractedClosingBalanceCents - computedClosing
         : 0;
-    const aiVerified =
-      aiLines.length > 0 && (extractedClosingBalanceCents === undefined || diff === 0);
+    const aiVer = computeVerificationStatus(extractedClosingBalanceCents, computedClosing, aiLines.length > 0);
+    const aiVerified = aiVer.verified;
 
     // If deterministic parser verified the closing balance equation to 0 cents and AI missed/hallucinated, use deterministic!
     if (!aiVerified && deterministic.lines.length > 0 && deterministic.balanceEquationVerified) {
@@ -490,8 +726,73 @@ Rules:
       };
     }
 
-    if (aiVerified && extractedClosingBalanceCents !== undefined &&
-        aiLines.length >= deterministic.lines.length && Number.isSafeInteger(computedClosing)) {
+    // B2: Workers AI can only resolve an incomplete deterministic extraction if:
+    //  1) Every AI-extracted reference appears verbatim in the source text and is not duplicated beyond source occurrences;
+    //  2) Every explicit document reference in the source text (e.g. INV-2, CM-1) is covered by AI;
+    //  3) AI returns at least deterministic.lines.length + deterministic.unparsedTransactionRows lines.
+    const requiredMinLines =
+      deterministic.lines.length + (deterministic.unparsedTransactionRows ?? 0);
+
+    const sourceUpper = fullText.toUpperCase();
+    const aiRefCounts = new Map<string, number>();
+    let aiRefsGroundedInSource = aiLines.length > 0;
+    for (const line of aiLines) {
+      const refUpper = line.reference.toUpperCase();
+      if (!refUpper || refUpper.startsWith("AI-") || !sourceUpper.includes(refUpper)) {
+        aiRefsGroundedInSource = false;
+        break;
+      }
+      aiRefCounts.set(refUpper, (aiRefCounts.get(refUpper) ?? 0) + 1);
+    }
+    if (aiRefsGroundedInSource) {
+      for (const [refUpper, count] of aiRefCounts.entries()) {
+        const occurrences = sourceUpper.split(refUpper).length - 1;
+        if (count > occurrences) {
+          aiRefsGroundedInSource = false;
+          break;
+        }
+      }
+    }
+    const sourceDocRefs = new Set(
+      (sourceUpper.match(/\b(?:INV|CM|CN|CRN|PMT|CHK|ACH|BILL)[-_#]?\d+\b/g) ?? []).map((r) => r.trim())
+    );
+    const allSourceRefsCovered = [...sourceDocRefs].every((ref) => aiRefCounts.has(ref));
+
+    // Verify each AI-extracted monetary magnitude appears in the source text (blocks 10x amount distortion like $50 -> $500).
+    const aiAmountsGroundedInSource = aiLines.every((line) => {
+      const whole = Math.floor(line.amountCents / 100);
+      const frac = String(line.amountCents % 100).padStart(2, "0");
+      const candidates = [
+        `${whole}.${frac}`,
+        `${whole},${frac}`,
+        whole.toLocaleString("en-US") + "." + frac,
+        ...(frac === "00" ? [String(whole), whole.toLocaleString("en-US")] : []),
+      ];
+      return candidates.some((c) => {
+        const escaped = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(?<![\\d.,])${escaped}(?![\\d.,])`).test(fullText);
+      });
+    });
+
+    if (
+      aiVerified &&
+      aiRefsGroundedInSource &&
+      allSourceRefsCovered &&
+      aiAmountsGroundedInSource &&
+      extractedClosingBalanceCents !== undefined &&
+      aiLines.length >= requiredMinLines &&
+      Number.isSafeInteger(computedClosing)
+    ) {
+      // B1/B2 (R11): AI extraction can provide candidate lines for review, but can NEVER self-certify VERIFIED
+      // over an unverified deterministic source status (INCOMPLETE, NO_SOURCE_CLOSING, MISMATCH).
+      const finalStatus: SourceVerificationStatus =
+        deterministic.sourceVerificationStatus === "NO_SOURCE_CLOSING"
+          ? "NO_SOURCE_CLOSING"
+          : diff !== 0
+            ? "MISMATCH"
+            : "INCOMPLETE";
+      const persistedClosing =
+        finalStatus === "NO_SOURCE_CLOSING" ? undefined : authoritativeClosingCents ?? extractedClosingBalanceCents;
       return {
         vendorName: parsed.vendorName || deterministic.vendorName,
         currency,
@@ -499,18 +800,17 @@ Rules:
           ? normalizeDate(parsed.statementCutoffDate)
           : deterministic.statementCutoffDate,
         openingBalanceCents,
-        extractedClosingBalanceCents,
+        extractedClosingBalanceCents: persistedClosing,
         computedClosingBalanceCents: computedClosing,
         balanceDiscrepancyCents: diff,
         balanceEquationVerified: aiVerified,
+        sourceVerificationStatus: finalStatus,
         extractionMethod: "WORKERS_AI_LLAMA_3_3_70B",
         tokensUsed,
         lines: aiLines,
-        warnings: aiVerified
-          ? []
-          : [
-              `AI-extracted lines sum to ${computedClosing} cents vs stated closing balance ${String(extractedClosingBalanceCents)} cents.`,
-            ],
+        warnings: [
+          "AI-assisted extraction from unstructured/unverified source requires human completeness review before sign-off.",
+        ],
       };
     }
 
@@ -521,6 +821,7 @@ Rules:
   } catch (err) {
     return {
       ...deterministic,
+      tokensUsed: capturedTokensUsed,
       warnings: [
         ...deterministic.warnings,
         `Workers AI unavailable (${err instanceof Error ? err.message : "runtime fallback"}); used deterministic parser.`,

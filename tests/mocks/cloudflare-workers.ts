@@ -7,3 +7,11 @@ export class DurableObject<E = unknown> {
     this.env = env;
   }
 }
+
+export class RpcTarget {}
+
+export class EmailMessage {
+  constructor(public from: string, public to: string, public raw: unknown) {}
+}
+
+export const exports = {};

@@ -215,6 +215,22 @@ export function buildDeterministicCopilotReply(
   return lines.join("\n");
 }
 
+const COPILOT_UTF8_ENCODER = new TextEncoder();
+function clipToUtf8Bytes(text: string, maxBytes: number): string {
+  if (COPILOT_UTF8_ENCODER.encode(text).length <= maxBytes) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (COPILOT_UTF8_ENCODER.encode(text.slice(0, mid)).length <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo);
+}
+
+// Byte-based upper bound: 1400 system bytes + 700 user bytes + 200 framing + 500 max_tokens = 2800
+export const LEGACY_COPILOT_RESERVATION_TOKENS = 2_800;
+
 export async function generateCopilotResponse(options: {
   message: string;
   result: ReconciliationResult;
@@ -240,21 +256,26 @@ export async function generateCopilotResponse(options: {
     };
   }
 
-  const systemPrompt = `You are ClearRecon's deterministic AP Reconciliation Co-Pilot.
+  const boundedSystem = clipToUtf8Bytes(
+    `You are ClearRecon's AP Reconciliation Assistant.
 Answer the bookkeeper's question concisely using ONLY the exact dollar/cent figures in the Verified Engine Briefing below.
 Never invent numbers or perform approximate math. Mention specific invoice/payment references and actionable next steps.
 
 Verified Engine Briefing:
-${deterministicBrief}`;
+${deterministicBrief}`,
+    1400
+  );
+  const boundedUserMsg = clipToUtf8Bytes(options.message, 700);
+  let capturedTokensUsed = 0;
 
   try {
     const rawResp = await options.ai.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
       messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: options.message.slice(0, 1200) },
+        { role: "system", content: boundedSystem },
+        { role: "user", content: boundedUserMsg },
       ],
       temperature: 0.1,
-      max_tokens: 600,
+      max_tokens: 500,
     });
 
     const respObj =
@@ -262,23 +283,25 @@ ${deterministicBrief}`;
         ? (rawResp as { response?: unknown; usage?: { total_tokens?: number } })
         : {};
     const aiText = typeof respObj.response === "string" ? respObj.response.trim() : "";
-    if (!aiText) {
-      return { reply: deterministicBrief, tokensUsed: 0, usedWorkersAi: false };
-    }
-    const tokensUsed =
+    // Capture provider-reported billable usage BEFORE empty/whitespace check; fallback uses conservative UTF-8 byte bound.
+    capturedTokensUsed =
       typeof respObj.usage?.total_tokens === "number" && respObj.usage.total_tokens > 0
-        ? respObj.usage.total_tokens
-        : Math.ceil((systemPrompt.length + options.message.length + aiText.length) / 4);
+        ? Math.trunc(respObj.usage.total_tokens)
+        : LEGACY_COPILOT_RESERVATION_TOKENS;
+
+    if (!aiText) {
+      return { reply: deterministicBrief, tokensUsed: capturedTokensUsed, usedWorkersAi: false };
+    }
 
     return {
       reply: aiText,
-      tokensUsed,
+      tokensUsed: capturedTokensUsed,
       usedWorkersAi: true,
     };
   } catch {
     return {
       reply: deterministicBrief,
-      tokensUsed: 0,
+      tokensUsed: capturedTokensUsed,
       usedWorkersAi: false,
     };
   }

@@ -300,10 +300,12 @@ function runDeterministicReconcileFromArgs(args: Record<string, unknown>) {
     return { ok: false, rule: "MCP_PARSE_EMPTY_LINES" } as const;
   }
 
+  const distinctLedVendors = new Set(
+    ledgerLines.map((l) => (l.vendorName || "").trim()).filter(Boolean)
+  );
   const vendorName =
     (typeof args.vendorName === "string" && args.vendorName.trim()) ||
-    ledgerLines.find((l) => l.vendorName)?.vendorName ||
-    "Supplier";
+    (distinctLedVendors.size === 1 ? [...distinctLedVendors][0] : "Supplier");
 
   let vendorRule: VendorRule | undefined;
   const maxWriteOffCents =
@@ -383,7 +385,9 @@ function invalidToolInput(
 
 function buildDiscrepancySummary(
   result: ReconciliationResult,
-  requestedExport?: string
+  requestedExport?: string,
+  allowErpCsv = true,
+  isDemoPreview = false
 ) {
   const ccy = result.currency || "USD";
   const bp = result.balanceProof;
@@ -395,13 +399,18 @@ function buildDiscrepancySummary(
   const amountVariances = result.matches.filter((m) => m.varianceCents !== 0);
 
   const exportTarget: CsvExportTarget =
-    requestedExport === "TALLY" || requestedExport === "QUICKBOOKS_ONLINE" || requestedExport === "XERO"
+    requestedExport === "TALLY" ||
+    requestedExport === "QUICKBOOKS_ONLINE" ||
+    requestedExport === "XERO" ||
+    requestedExport === "NETSUITE"
       ? requestedExport
       : result.detectedLedgerFormat === "TALLY"
         ? "TALLY"
         : result.detectedLedgerFormat === "QUICKBOOKS_ONLINE"
           ? "QUICKBOOKS_ONLINE"
-          : "XERO";
+          : result.detectedLedgerFormat === "NETSUITE"
+            ? "NETSUITE"
+            : "XERO";
 
   const emailLines: string[] = [
     `Subject: Statement Reconciliation & Copy Request — ${result.vendorName} (Cutoff ${result.statementCutoffDate})`,
@@ -508,7 +517,19 @@ function buildDiscrepancySummary(
     },
     vendorEmailDraft: emailLines.join("\n"),
     exportTarget,
-    erpAdjustmentCsv: exportAccountingCsv(result, exportTarget),
+    erpAdjustmentCsv: allowErpCsv
+      ? exportAccountingCsv(result, exportTarget, {
+          mode: "POSTING",
+          includeUnapprovedDrafts: isDemoPreview,
+        })
+      : null,
+    ...(allowErpCsv
+      ? {}
+      : {
+          erpAdjustmentCsvGated: true,
+          erpAdjustmentCsvUpgradeNote:
+            "ERP adjustment CSV export requires a $19 One-Time Pack or ClearRecon Pro ($49/month).",
+        }),
   };
 }
 
@@ -716,7 +737,8 @@ export async function handleClearReconMcpPost(
               proof.reconstructedStatementClosingCents === proof.statementClosingCents) ||
             proof.statementClosingCents - proof.ledgerClosingCents !== proof.targetGapCents ||
             typeof proof.isPennyExact !== "boolean") throw new Error("Invalid balance proof");
-          output = buildDiscrepancySummary(result, format);
+          // Supplied inline results have not passed paid export authorization -> gate erpAdjustmentCsv (B1)
+          output = buildDiscrepancySummary(result, format, false);
         } catch {
           return invalidToolInput(rpcId, toolName, "MCP_INVALID_RECONCILIATION_RESULT", env);
         }
@@ -739,8 +761,11 @@ export async function handleClearReconMcpPost(
           } } };
         }
         entitlement = usage?.entitlement;
+        const entObj = entitlement as { plan?: string } | undefined;
+        // Custom MCP ERP CSV requires PRO (pack credits require bound redemption via REST /api/v1/export-csv); built-in demo preview remains enabled (B2)
+        const canExportCsv = demo || entObj?.plan === "PRO";
         const result = outcome.result;
-        output = summary ? buildDiscrepancySummary(result, format) : result;
+        output = summary ? buildDiscrepancySummary(result, format, canExportCsv, demo) : result;
         if (live) capture?.({ name: toolName, arguments: args }, output, result.warnings);
         if (!summary && (!result.balanceProof.isPennyExact || result.unmatched.length)) {
           live?.({
