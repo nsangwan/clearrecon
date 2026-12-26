@@ -3,13 +3,13 @@ import { handleClearReconMcpPost } from "../src/mcp/server";
 import { DEMO_STATEMENT_CSV, DEMO_XERO_LEDGER_CSV } from "../src/engine/demo";
 import type { OpsEventPayload } from "../src/opsTelemetry";
 
-async function call(name: string, args: unknown) {
+async function call(name: string, args: unknown, capture?: import("../src/runEval").CaptureRun) {
   const events: OpsEventPayload[] = [];
   const request = new Request("https://clearrecon.test/mcp", {
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } }),
   });
-  const response = await handleClearReconMcpPost(request, {} as Env, event => events.push(event));
+  const response = await handleClearReconMcpPost(request, {} as Env, event => events.push(event), undefined, capture);
   expect(response.status).toBe(200);
   const stages = events.flatMap(event => event.kind === "funnel" ? [event.stage] : []);
   return { body: JSON.parse(JSON.stringify(response.body)), stages, events };
@@ -26,6 +26,26 @@ describe("MCP input repair", () => {
     expect(body.result.structuredContent.unmatched[0].kind).toBe("MISSING_IN_LEDGER");
     expect(stages).toContain("mcp_call");
     expect(events.filter(event => event.kind === "friction")).toEqual([]);
+  });
+
+  it.each([reconcile, summarize])("returns a ledger repair hint for %s without ledger rows", async name => {
+    const { body } = await call(name, { statementLines: rows, ledgerCsv: "Date,Reference,Amount" });
+    expect(body.result).toBeUndefined();
+    expect(body.error).toMatchObject({ code: -32602, data: { repairHint: {
+      recommendedAction: expect.stringMatching(/ledger.*Date.*Amount/),
+      checkoutUrl: expect.stringContaining("/checkout/pack19"), wiseB2bInvoiceUrl: expect.any(String),
+    } } });
+  });
+
+  it("passes the underlying summary and balance metrics to eval capture for MCP summaries", async () => {
+    let captured: unknown;
+    await call(summarize, {
+      statementLines: rows, ledgerLines: [{ reference: "INV-9999", amount: "2.69" }],
+    }, (_, output) => { captured = output; });
+    expect(captured).toMatchObject({
+      summary: { ledgerOnlyInvoicesCount: 1, ledgerOnlyCreditsCount: 0 },
+      balanceProof: { otherAdjustmentsCents: -269 },
+    });
   });
 
   it("reports the CSV warning when a balanced MCP run also has missing invoices", async () => {

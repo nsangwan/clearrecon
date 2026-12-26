@@ -90,7 +90,7 @@ describe("atomic rejection", () => {
       const res = await worker.fetch(new Request("https://clearrecon.test/api/v1/" + route + "?internal=1", {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
       }), env, { waitUntil() {} } as unknown as ExecutionContext);
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(route === "reconcile" ? 422 : 400);
       expect(await res.json()).toMatchObject({ repairHint: { recommendedAction: expect.any(String) } });
     }
     expect(ai).not.toHaveBeenCalled();

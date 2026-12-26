@@ -2,6 +2,13 @@ import { formatPlainDecimal, parseMoneyToCents } from "./money";
 
 export class ImportError extends Error {}
 
+export class LedgerImportError extends ImportError {
+  constructor(detail = "") {
+    super("Could not read the ledger. Check the Date (YYYY-MM-DD), Reference and signed Amount columns and include at least one transaction with a nonzero decimal amount, e.g. \"1250.00\"." +
+      (detail ? " " + detail : ""));
+  }
+}
+
 export const rowLimitMessage = "Split the export into at most 10,000 transactions per request.";
 
 export function checkedClosing(opening: number, lines: { payableDeltaCents: number }[]) {
@@ -132,8 +139,8 @@ function mapExport(rows: string[][]): string[][] {
 
 export function checkBothSides(input: Record<string, unknown>, statements: number, ledgers: number) {
   const supplied = (value: unknown) => typeof value === "string" && value.trim() !== "";
-  if ((Array.isArray(input.statementLines) && input.statementLines.length > statements) ||
-      (Array.isArray(input.ledgerLines) && input.ledgerLines.length > ledgers)) throw new ImportError(importHelp);
-  if ((ledgers && !statements && (supplied(input.statementCsv) || supplied(input.statementRawText))) ||
-      (statements && !ledgers && supplied(input.ledgerCsv))) throw new ImportError(importHelp);
+  if ((!ledgers && supplied(input.ledgerCsv)) ||
+      (Array.isArray(input.ledgerLines) && input.ledgerLines.length > ledgers)) throw new LedgerImportError();
+  if (Array.isArray(input.statementLines) && input.statementLines.length > statements) throw new ImportError(importHelp);
+  if (ledgers && !statements && (supplied(input.statementCsv) || supplied(input.statementRawText))) throw new ImportError(importHelp);
 }

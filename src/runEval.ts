@@ -55,11 +55,11 @@ function outputSummary(output: Fields) {
     summary: metrics(output.summary, ["totalStatementLines", "totalLedgerLines", "matchedGroupsCount",
       "exactMatchesCount", "discrepancyMatchesCount", "fuzzyMatchesCount", "splitPaymentMatchesCount",
       "autoWrittenOffCount", "autoWrittenOffCents", "missingInLedgerCount", "unappliedCreditsCount",
-      "paymentsInTransitCount", "duplicateChargesCount", "cutoffExplainedPaymentsCount"]),
+      "paymentsInTransitCount", "ledgerOnlyInvoicesCount", "ledgerOnlyCreditsCount", "duplicateChargesCount", "cutoffExplainedPaymentsCount"]),
     balanceProof: {
       ...metrics(proof, ["statementClosingCents", "ledgerClosingCents", "targetGapCents",
         "unexplainedDiffCents", "explainedGapCents", "missingInvoicesCents", "duplicateChargesCents",
-        "unappliedCreditsCents", "paymentsInTransitCents", "amountVariancesCents"]),
+        "unappliedCreditsCents", "paymentsInTransitCents", "amountVariancesCents", "otherAdjustmentsCents"]),
       isPennyExact: typeof proof.isPennyExact === "boolean" ? proof.isPennyExact : undefined,
     },
   };

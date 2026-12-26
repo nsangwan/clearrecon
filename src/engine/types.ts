@@ -298,6 +298,8 @@ export interface ReconciliationSummary {
   missingInLedgerCount: number;
   unappliedCreditsCount: number;
   paymentsInTransitCount: number;
+  ledgerOnlyInvoicesCount: number;
+  ledgerOnlyCreditsCount: number;
   duplicateChargesCount: number;
   cutoffExplainedPaymentsCount: number;
   unresolvedExceptionsCount: number;

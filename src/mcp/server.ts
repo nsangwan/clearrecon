@@ -467,6 +467,7 @@ function buildDiscrepancySummary(
     unexplainedDiffCents: bp.unexplainedDiffCents,
     headline: `Penny-exact balance proof (${bp.isPennyExact ? "VERIFIED $0.00 drift" : "CHECK"}): Statement ${formatCents(bp.statementClosingCents, ccy)} vs Ledger ${formatCents(bp.ledgerClosingCents, ccy)} (Gap ${formatCents(bp.targetGapCents, ccy)} fully explained across ${result.unmatched.length} unmatched item(s) and ${amountVariances.length} variance match(es)).`,
     balanceEquation: bp.equationText,
+    warnings: result.warnings,
     totalsFormatted: {
       statementClosing: formatCents(bp.statementClosingCents, ccy),
       ledgerClosing: formatCents(bp.ledgerClosingCents, ccy),
@@ -766,7 +767,7 @@ export async function handleClearReconMcpPost(
         const canExportCsv = demo || entObj?.plan === "PRO";
         const result = outcome.result;
         output = summary ? buildDiscrepancySummary(result, format, canExportCsv, demo) : result;
-        if (live) capture?.({ name: toolName, arguments: args }, output, result.warnings);
+        if (live) capture?.({ name: toolName, arguments: args }, result, result.warnings);
         if (!summary && (!result.balanceProof.isPennyExact || outcome.parseWarningCount > 0)) {
           live?.({
             app: OPS_APP, kind: "friction", route: "/mcp", category: "verifier_fail",

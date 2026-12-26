@@ -1,5 +1,5 @@
 import { mt940Tag } from "../engine/mt940";
-import { checkedClosing, checkSource, ImportError, importHelp } from "../engine/imports";
+import { checkedClosing, checkSource, ImportError, LedgerImportError, importHelp } from "../engine/imports";
 import { parseMoneyToCents, parseMoneyWithDrCr } from "../engine/money";
 import { normalizeDate, normalizeInvoiceRef } from "../engine/normalize";
 import { parseLedgerCsv, parseStatementCsv, type ParsedLedgerResult } from "../engine/parsers";
@@ -219,6 +219,15 @@ export function parseLedgerInput(
   currency = "USD",
   targetVendorName?: string
 ): ParsedLedgerResult {
+  try {
+    return readLedger(text, format, currency, targetVendorName);
+  } catch (error) {
+    if (error instanceof ImportError) throw new LedgerImportError(error.message);
+    throw error;
+  }
+}
+
+function readLedger(text: string, format: LedgerSourceFormat | undefined, currency: string, targetVendorName?: string): ParsedLedgerResult {
   const parsed = parseLedgerCsv(text, format, currency, targetVendorName);
   if (parsed.lines.length) return parsed;
 

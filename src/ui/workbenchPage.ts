@@ -991,6 +991,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </div>
       </div>
       <div class="kpi-grid" id="kpi-grid"></div>
+      <div id="reconciliation-warnings" role="alert" hidden></div>
       <div class="equation-strip" id="equation-strip"></div>
       <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center;" aria-label="Month-end close deliverables">
         <button type="button" id="btn-export-workpaper" class="btn btn-emerald">Download Tie-Out Workpaper (.xlsx)</button>
@@ -1610,6 +1611,9 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           '<div class="kpi"><span class="kpi-label">' + esc(lbl) + '</span><span class="kpi-val">' + esc(val) + '</span></div>'
         ).join('');
 
+        const warningBox = document.getElementById('reconciliation-warnings');
+        warningBox.textContent = (result.warnings || []).join(' ');
+        warningBox.hidden = !warningBox.textContent;
         const otherAdj = bp.otherAdjustmentsCents || 0;
         const exclAdj = bp.excludedItemsCents || 0;
         document.getElementById('equation-strip').textContent =

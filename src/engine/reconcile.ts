@@ -1025,13 +1025,15 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
   const excludedItemsCents = excludedUnmatched.reduce((acc, u) => acc + u.gapContributionCents, 0);
 
   const openingGapCents = statementOpeningCents - ledgerOpeningCents;
-  const namedActiveGapCents =
-    missingInvoicesCents +
-    duplicateChargesCents -
-    unappliedCreditsCents +
-    paymentsInTransitCents;
-  const allActiveUnmatchedGapCents = activeUnmatched.reduce((acc, u) => acc + u.gapContributionCents, 0);
-  const otherAdjustmentsCents = openingGapCents + (allActiveUnmatchedGapCents - namedActiveGapCents);
+  const ledgerOnlyInvoices = activeUnmatched.filter(u => u.kind === "LEDGER_ONLY_INVOICE");
+  const ledgerOnlyCredits = activeUnmatched.filter(u => u.kind === "LEDGER_ONLY_CREDIT");
+  const ledgerOnlyInvoicesCents = ledgerOnlyInvoices.reduce((sum, u) => sum + u.gapContributionCents, 0);
+  const ledgerOnlyCreditsCents = ledgerOnlyCredits.reduce((sum, u) => sum + u.gapContributionCents, 0);
+  const paymentAdjustmentsCents = activeUnmatched
+    .filter(u => u.kind === "PAYMENT_REVERSAL" || u.kind === "UNRECORDED_STATEMENT_PAYMENT")
+    .reduce((sum, u) => sum + u.gapContributionCents, 0);
+  // Preserve the aggregate for existing clients, but show its components separately.
+  const otherAdjustmentsCents = openingGapCents + ledgerOnlyInvoicesCents + ledgerOnlyCreditsCents + paymentAdjustmentsCents;
 
   // Reconstructed Statement Closing Balance:
   // Statement Opening + sum(matched statement nets) + sum(unmatched statement deltas)
@@ -1042,27 +1044,39 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
     statementOpeningCents + matchedTotalCents + amountVariancesCents + unmatchedStmtDeltaCents;
 
   // Explained Gap (Statement Closing - Ledger Closing):
-  const explainedGapCents =
-    missingInvoicesCents +
-    duplicateChargesCents -
-    unappliedCreditsCents +
-    paymentsInTransitCents +
-    amountVariancesCents +
-    excludedItemsCents +
-    otherAdjustmentsCents;
-
+  // Matched principal cancels between sides. Only its variance changes the gap.
+  const terms: [string, number][] = [
+    ["Opening Gap", openingGapCents],
+    ["Missing Invoices", missingInvoicesCents],
+    ["Duplicate Charges", duplicateChargesCents],
+    ["Unapplied Credits", -unappliedCreditsCents],
+    ["Payments in Transit", paymentsInTransitCents],
+    ["Ledger-only Invoices", ledgerOnlyInvoicesCents],
+    ["Ledger-only Credits", ledgerOnlyCreditsCents],
+    ["Other Payment Adjustments", paymentAdjustmentsCents],
+    ["Variances", amountVariancesCents],
+    ["Excluded", excludedItemsCents],
+  ];
+  const explainedGapCents = terms.reduce((sum, [, cents]) => sum + cents, 0);
   const unexplainedDiffCents = targetGapCents - explainedGapCents;
   const isPennyExact =
     unexplainedDiffCents === 0 &&
     reconstructedStatementClosingCents === statementClosingCents;
 
-  const totalMissingAndDup = missingInvoicesCents + duplicateChargesCents;
+  const lhs = terms.filter(([, cents]) => cents !== 0).map(([label, cents], index) => {
+    const sign = cents < 0 ? "- " : index ? "+ " : "";
+    return `${sign}${label} (${formatCents(Math.abs(cents), currency)})`;
+  }).join(" ") || formatCents(0, currency);
   const equationText =
-    `Matched (${formatCents(matchedTotalCents, currency)}) + Missing & Dup (${formatCents(totalMissingAndDup, currency)}) ` +
-    `- Unapplied Credits (${formatCents(unappliedCreditsCents, currency)}) + Payments in Transit (${formatCents(paymentsInTransitCents, currency)}) ` +
-    `+ Variances (${formatCents(amountVariancesCents, currency)})` +
-    (excludedItemsCents !== 0 ? ` + Excluded (${formatCents(excludedItemsCents, currency)})` : "") +
-    ` → Explained Gap ${formatCents(explainedGapCents, currency)} == Statement (${formatCents(statementClosingCents, currency)}) - Ledger (${formatCents(ledgerClosingCents, currency)})`;
+    `${lhs} → Explained Gap ${formatCents(explainedGapCents, currency)} ${unexplainedDiffCents === 0 ? "==" : "≠"} ` +
+    `Statement (${formatCents(statementClosingCents, currency)}) - Ledger (${formatCents(ledgerClosingCents, currency)})`;
+
+  const largerBalance = Math.max(Math.abs(statementClosingCents), Math.abs(ledgerClosingCents));
+  if (!matches.length && eligibleStmtLines.length && eligibleLedLines.length &&
+      statementClosingCents * ledgerClosingCents < 0 &&
+      Math.abs(statementClosingCents + ledgerClosingCents) <= largerBalance * 0.1) {
+    warnings.push("No rows matched. The closing balances are similar but have opposite signs. Check whether one export reverses debit and credit signs before acting on the gap.");
+  }
 
   const balanceProof: BalanceProof = {
     currency,
@@ -1143,6 +1157,8 @@ export function reconcileStatementVsLedger(input: ReconcileInput): Reconciliatio
       missingInLedgerCount: activeUnmatched.filter((u) => u.kind === "MISSING_IN_LEDGER").length,
       unappliedCreditsCount: activeUnmatched.filter((u) => u.kind === "UNAPPLIED_CREDIT_NOTE").length,
       paymentsInTransitCount: activeUnmatched.filter((u) => u.kind === "PAYMENT_IN_TRANSIT").length,
+      ledgerOnlyInvoicesCount: ledgerOnlyInvoices.length,
+      ledgerOnlyCreditsCount: ledgerOnlyCredits.length,
       duplicateChargesCount: activeUnmatched.filter((u) => u.kind === "DUPLICATE_SUPPLIER_CHARGE").length,
       cutoffExplainedPaymentsCount: activeUnmatched.filter((u) => Boolean(u.withinCutoffRule)).length,
       unresolvedExceptionsCount,

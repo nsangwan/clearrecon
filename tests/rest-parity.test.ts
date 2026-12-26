@@ -29,7 +29,7 @@ function createMinimalEnv(overrides?: Partial<Env>): Env {
 const noopCtx = { waitUntil() {} } as unknown as ExecutionContext;
 
 async function postRest(
-  path: "/api/v1/reconcile" | "/api/v1/extract-statement",
+  path: "/api/v1/reconcile" | "/api/v1/extract-statement" | "/api/v1/disputes",
   body: string,
   headers: Record<string, string> = { "Content-Type": "application/json" }
 ) {
@@ -565,4 +565,63 @@ describe("REST /api/v1/extract-statement parity and edge cases", () => {
     expect(formProtoRes.status).toBe(400);
     expect(({} as any).polluted).toBeUndefined();
   });
+});
+
+describe("Reconciliation accuracy (#258)", () => {
+  const statementCsv = "Date,Reference,Amount\n2026-12-01,INV-1001,1000.00\n2026-12-01,INV-1002,500.00\n2026-12-01,CN-01,-150.00";
+  const ledgerCsv = "Date,Reference,Type,Amount\n2026-12-01,PMT-1001,PAYMENT,-1000.00\n2026-12-01,INV-9999,INVOICE,2.69";
+  const run = (body: unknown) => postRest("/api/v1/reconcile", JSON.stringify(body));
+
+  it.each([false, true])("adds the displayed terms in cents (extra credit, match and opening gap: %s)", async mixed => {
+    const { status, json } = await run({
+      statementCsv: statementCsv + (mixed ? "\n2026-12-01,INV-777,80.00" : ""),
+      ledgerCsv: ledgerCsv + (mixed ? "\n2026-12-01,CN-999,CREDIT,-10.00\n2026-12-01,INV-777,INVOICE,80.00" : ""),
+      ledgerOpeningCents: mixed ? 120 : 0,
+    });
+    expect(status).toBe(200);
+    const { summary, balanceProof: proof } = json.result;
+    expect(summary).toMatchObject({ ledgerOnlyInvoicesCount: 1, ledgerOnlyCreditsCount: Number(mixed),
+      paymentsInTransitCount: 1, matchedGroupsCount: Number(mixed) });
+    expect(proof).toMatchObject({ explainedGapCents: mixed ? 235611 : 234731,
+      otherAdjustmentsCents: mixed ? 611 : -269, isPennyExact: true });
+    const lhs = proof.equationText.split(" → ")[0];
+    const amounts = [...lhs.matchAll(/([+-]?) ?[A-Za-z][A-Za-z -]*? \(\$([\d,]+)\.(\d\d)\)/g)]
+      .map(([, sign, dollars, cents]) => (sign === "-" ? -1 : 1) * Number(dollars.replaceAll(",", "") + cents));
+    expect(amounts).toEqual([...(mixed ? [-120] : []), 150000, -15000, 100000, -269, ...(mixed ? [1000] : [])]);
+    expect(amounts.reduce((sum, n) => sum + n, 0)).toBe(proof.explainedGapCents);
+  });
+
+  it.each(["Date,Reference,Amount", "unreadable ledger", 'Date,Reference,Amount\n"unfinished'])(
+    "rejects a supplied ledger without transactions [%#]", async bad => {
+      const { status, json } = await run({ statementCsv, ledgerCsv: bad });
+      expect(status).toBe(422);
+      expect(json.result).toBeUndefined();
+      expect(json.repairHint).toMatchObject({ rule: "INVALID_LEDGER", recommendedAction: expect.stringMatching(/Date.*Amount/),
+        checkoutUrl: expect.stringContaining("/checkout/pack19"), wiseB2bInvoiceUrl: expect.any(String) });
+    });
+
+  it("identifies an all-zero ledger array as a ledger error", async () => {
+    const { status, json } = await run({ statementCsv, ledgerLines: [{ reference: "ZERO", amount: "0.00" }] });
+    expect(status).toBe(422);
+    expect(json.repairHint.rule).toBe("INVALID_LEDGER");
+  });
+
+  it("stops direct dispute creation on malformed ledger CSV", async () => {
+    const { status, json } = await postRest("/api/v1/disputes", JSON.stringify({
+      statementCsv, ledgerCsv: 'Date,Reference,Amount\n"unfinished',
+    }), { "Content-Type": "application/json", "X-Workspace-Id": "ws_disp_1" });
+    expect(status).toBe(422);
+    expect(json.repairHint.rule).toBe("INVALID_LEDGER");
+  });
+
+  it.each([[-61816.23, false, true], [-100, false, false], [61816.23, false, false], [-61816.23, true, false]] as const)(
+    "checks closing signs for %s with match=%s", async (amount, matched, warn) => {
+      const common = matched ? [{ reference: "SAME", amount: "10.00" }] : [];
+      const { json } = await run({
+        statementLines: [{ reference: "INV-A", amount: "62104.16" }, ...common],
+        ledgerLines: [{ reference: "PMT-B", amount: String(amount) }, ...common],
+      });
+      expect(json.result.summary.matchedGroupsCount).toBe(Number(matched));
+      expect(json.result.warnings.some((w: string) => /opposite signs.*debit and credit/.test(w))).toBe(warn);
+    });
 });

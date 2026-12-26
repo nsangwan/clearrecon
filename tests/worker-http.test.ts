@@ -1412,15 +1412,15 @@ describe("real run capture", () => {
       runCapture(new Request("https://clearrecon.test/mcp"), env, ctx, "/mcp")({
         name: "reconcile_vendor_statement", arguments: { vendorName: pii, statementLines: [row], ledgerCsv: pii },
       }, {
-        matches: [row], vendorName: pii, summary: { totalStatementLines: 1, exactMatchesCount: pii },
-        balanceProof: { statementClosingCents: 1234, isPennyExact: true, equationText: pii },
+        matches: [row], vendorName: pii, summary: { totalStatementLines: 1, ledgerOnlyInvoicesCount: 2, ledgerOnlyCreditsCount: 1, exactMatchesCount: pii },
+        balanceProof: { statementClosingCents: 1234, otherAdjustmentsCents: -269, isPennyExact: true, equationText: pii },
       }, [pii], [pii, "EXTRACT_ZERO_LINES"]);
       await Promise.all(pending);
       const body = String(spy.mock.calls[0][1]?.body);
       expect(body).not.toMatch(/jane|doe|example|%40|4155550199|555-0199/i);
       expect(JSON.parse(body)).toMatchObject({
         inputPayload: { arguments: { statementLinesCount: 1, ledgerCsv: "[REDACTED]" } },
-        outputPayload: { summary: { totalStatementLines: 1 }, balanceProof: { statementClosingCents: 1234, isPennyExact: true } },
+        outputPayload: { summary: { totalStatementLines: 1, ledgerOnlyInvoicesCount: 2, ledgerOnlyCreditsCount: 1 }, balanceProof: { statementClosingCents: 1234, otherAdjustmentsCents: -269, isPennyExact: true } },
         warnings: ["[REDACTED]"], errors: ["[REDACTED]", "EXTRACT_ZERO_LINES"],
       });
     } finally {

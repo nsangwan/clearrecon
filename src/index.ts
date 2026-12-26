@@ -1,6 +1,6 @@
 import { routeAgentRequest } from "agents";
 import { formatReconAgentName, parseReconAgentName, ReconAgent } from "./agent/ReconAgent";
-import { checkBothSides, ImportError, importHelp } from "./engine/imports";
+import { checkBothSides, ImportError, LedgerImportError, importHelp } from "./engine/imports";
 import { buildSupplierInquiryEmail } from "./engine/inquiryEmail";
 import { buildReconciliationWorkpaperXlsx } from "./engine/workpaperXlsx";
 import { parseXlsxBuffer } from "./engine/xlsxReader";
@@ -30,7 +30,7 @@ import {
   unwrapToolArgs,
   type RawLineInput,
 } from "./engine/inputs";
-import { parseLedgerCsv, parseStatementCsv } from "./engine/parsers";
+import { parseStatementCsv } from "./engine/parsers";
 import { exportAccountingCsvDetailed, reconcileStatementVsLedger } from "./engine/reconcile";
 import type {
   ApLedgerLine,
@@ -1553,7 +1553,8 @@ const router = {
         if (!directResult && !body.sessionId && body.statementCsv && body.ledgerCsv) {
           const ccy = (body.currency || "USD").toUpperCase();
           const sParsed = parseStatementCsv(body.statementCsv, ccy);
-          const lParsed = parseLedgerCsv(body.ledgerCsv, undefined, ccy);
+          const lParsed = parseLedgerInput(body.ledgerCsv, undefined, ccy, body.vendorName);
+          checkBothSides(body, sParsed.lines.length, lParsed.lines.length);
           reconciledInput = sParsed.lines.length + lParsed.lines.length > 0;
           directResult = reconcileStatementVsLedger({
             vendorName: body.vendorName || "Supplier",
@@ -2072,11 +2073,11 @@ const router = {
         const csv = "Date,Reference,Amount\n2026-03-31,INV-1001,1250.00";
         return jsonResponse({ ok: false, error: error.message, proUpgrade: upgrade,
           repairHint: {
-            rule: "INVALID_STATEMENT", recommendedAction: error.message,
+            rule: error instanceof LedgerImportError ? "INVALID_LEDGER" : "INVALID_STATEMENT", recommendedAction: error.message,
             minimalExample: pathname === "/api/v1/extract-statement"
               ? { rawText: csv, isSample: true } : { statementCsv: csv, ledgerCsv: csv, isSample: true },
             ...upgrade,
-          } }, 400);
+          } }, error instanceof LedgerImportError ? 422 : 400);
       }
       if (error instanceof PayloadTooLargeError) {
         return jsonResponse({ ok: false, error: error.message }, 413);
