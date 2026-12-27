@@ -210,12 +210,9 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       background: var(--surface);
       border: 1.5px solid var(--ink);
       border-radius: var(--radius);
-      padding: 1.5rem;
-      display: grid;
-      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.98fr);
-      align-items: start;
-      gap: 1.5rem;
-      box-shadow: 6px 6px 0 rgba(20, 25, 32, 0.08);
+      padding: 1.35rem 1.5rem;
+      display: block;
+      box-shadow: 4px 4px 0 rgba(20, 25, 32, 0.06);
     }
     @media (max-width: 960px) {
       .hero-bar { grid-template-columns: 1fr; }
@@ -835,9 +832,9 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         <a href="/xero-supplier-statement-reconciliation">Xero</a>
         <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
         <a href="/google-sheets-addon">Google Sheets Add-on</a>
-        <a href="/pricing">Pricing ($19 Pack / $49/mo)</a>
+        <a href="/pricing">Pricing</a>
         <a href="/support">Support</a>
-        <span id="entitlement-pill" class="plan-pill">1st Custom Statement Free • $19 Pack / Pro $49/mo</span>
+        <span id="entitlement-pill" class="plan-pill">1st Statement Free</span>
       </nav>
     </div>
   </header>
@@ -845,44 +842,16 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
   <main>
     <section class="hero-bar" aria-labelledby="recon-heading">
       <div class="hero-copy">
-        <p class="eyebrow-kicker">Month-End Vendor Statement &amp; ERP Tie-Out</p>
+        <p class="eyebrow-kicker">Supplier Statement vs. Accounting Ledger</p>
         <h1 id="recon-heading">${title}</h1>
-        <p>${description}</p>
-        <p>Month-end AP close stalls when a vendor statement demands $3,752.50 while your ERP shows $1,170.00. ClearRecon matches exact refs, transposed typos, wire fees, and bundled remittances across TallyPrime, Xero, QuickBooks, and Zoho Books—proving every cent of the gap.</p>
+        <p>${description} Matches exact invoice refs, typos, wire fees, and bundled payments across Xero, QuickBooks, TallyPrime, Zoho Books, and Sheets.</p>
         <div class="samples" aria-label="One-click examples" role="group">
-          ${Object.entries(DEMO_LEDGERS).map(([key, ledger]) =>
-            `<button type="button" class="btn btn-emerald" data-preset="${key}">Run ${ledger.label} Sample${key === "tally" ? " (5 discrepancies)" : ""}</button>`
-          ).join("")}
+          <button type="button" class="btn btn-emerald" data-preset="xero">Try sample tie-out (Xero)</button>
+          <button type="button" class="btn" data-preset="qbo">QuickBooks sample</button>
+          <button type="button" class="btn" data-preset="tally">TallyPrime sample</button>
+          <button type="button" class="btn" data-preset="zoho">Zoho sample</button>
         </div>
       </div>
-      <aside class="recon-specimen" aria-label="Sample DHL Express Global closing balance tie-out">
-        <div class="recon-spec-head">
-          <span>DHL Express Global · Nov 30 Cutoff</span>
-          <span class="tag tag-crimson">$2,582.50 Gap Explained</span>
-        </div>
-        <div class="recon-spec-rows">
-          <div class="recon-spec-row">
-            <div><code>INV-00842</code> Re-billed Nov 19<span class="recon-spec-cite">Duplicate supplier charge on statement</span></div>
-            <span class="recon-amt red">+$1,250.00</span>
-          </div>
-          <div class="recon-spec-row">
-            <div><code>INV-00914 / 00918</code> Unentered Bills<span class="recon-spec-cite">Fuel &amp; bonded handling missing in AP</span></div>
-            <span class="recon-amt red">+$795.00</span>
-          </div>
-          <div class="recon-spec-row">
-            <div><code>ACH-1130</code> Sent Nov 29 + <code>PMT-9904</code> Fee<span class="recon-spec-cite">$720.00 in transit + $12.50 intermediary wire fee</span></div>
-            <span class="recon-amt amber">+$732.50</span>
-          </div>
-          <div class="recon-spec-row">
-            <div><code>CN-0044</code> Credit + <code>INV-00891↔00819</code><span class="recon-spec-cite">-$195.00 damaged carton credit · $640 typo cleared</span></div>
-            <span class="recon-amt ok">-$195.00</span>
-          </div>
-        </div>
-        <div class="recon-spec-foot">
-          <span>Stmt $3,752.50 − Ledger $1,170.00</span>
-          <span>Unexplained: $0.00</span>
-        </div>
-      </aside>
     </section>
 
     <section id="checkout-success-banner" role="status" aria-live="polite" hidden>
@@ -893,7 +862,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <button type="button" id="checkout-success-dismiss" class="btn">Dismiss</button>
     </section>
 
-    <details id="license">
+    <details id="license" hidden>
       <summary>Activate a $19 pack or Pro with a receipt or license key</summary>
       <form class="field" style="flex-direction:row">
         <input type="password" id="license-key" aria-label="Polar license key" placeholder="CRCN-..." autocomplete="off" required>
@@ -949,92 +918,87 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
       <div class="pane">
         <div class="pane-head">
           <div>
-            <h2>1. Supplier Statement Lines (CSV, TSV, or Extracted PDF Text)</h2>
-            <p>Paste tabular vendor statement rows, or extract lines from raw PDF/OCR/email text.</p>
+            <h2>1. Vendor Statement</h2>
+            <p>Upload Excel/CSV, paste spreadsheet rows, or paste messy PDF/email text.</p>
           </div>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <label class="btn" style="cursor:pointer;">Upload CSV / XLSX<input type="file" id="stmt-file-picker" accept=".csv,.tsv,.txt,.xlsx" hidden></label>
+            <label class="btn" style="cursor:pointer;">Upload Excel / CSV<input type="file" id="stmt-file-picker" accept=".csv,.tsv,.txt,.xlsx" hidden></label>
             <button type="button" id="btn-open-extractor" class="btn" command="show-modal" commandfor="raw-extract-dialog">
               Paste PDF / email text
             </button>
           </div>
         </div>
         <div class="field">
-          <label for="statement-csv-input">Supplier statement CSV or tab-separated rows to reconcile</label>
-          <span class="field-hint">Copyable CSV example: <code style="user-select:all;font-family:var(--mono);font-size:0.75rem;background:var(--surface-subtle);padding:0.12rem 0.35rem;border-radius:4px;">date,ref,amount&#10;2026-03-31,INV-1001,1250.00</code></span>
-          <textarea id="statement-csv-input" spellcheck="false" placeholder="date,ref,amount&#10;2026-03-31,INV-1001,1250.00"></textarea>
+          <label for="statement-csv-input">Statement rows</label>
+          <textarea id="statement-csv-input" spellcheck="false" placeholder="Paste rows from Excel/Sheets or upload your vendor statement above..."></textarea>
         </div>
       </div>
 
       <div class="pane">
         <div class="pane-head">
           <div>
-            <h2>2. AP Ledger Export (Xero, QuickBooks, Tally, Zoho Books, or Sheets)</h2>
-            <p>Paste your accounting export or copy-paste cells directly from Google Sheets.</p>
+            <h2>2. Your AP Ledger</h2>
+            <p>Upload your accounting export or paste rows from Xero, QuickBooks, Tally, Zoho, or Sheets.</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <label class="btn" style="cursor:pointer;">Upload ERP CSV / XLSX<input type="file" id="ledger-file-picker" accept=".csv,.tsv,.txt,.xlsx" hidden></label>
-            <span id="detected-format-badge" class="tag tag-blue">Format: Auto-detect</span>
+            <label class="btn" style="cursor:pointer;">Upload Excel / CSV<input type="file" id="ledger-file-picker" accept=".csv,.tsv,.txt,.xlsx" hidden></label>
+            <span id="detected-format-badge" class="tag tag-blue">Auto-detect</span>
           </div>
         </div>
         <div class="field">
-          <label for="ledger-csv-input">Accounts Payable ledger CSV or Google Sheets rows to compare against vendor statement</label>
-          <span class="field-hint">Copyable CSV example: <code style="user-select:all;font-family:var(--mono);font-size:0.75rem;background:var(--surface-subtle);padding:0.12rem 0.35rem;border-radius:4px;">date,ref,amount&#10;2026-03-31,INV-1001,1250.00</code></span>
-          <textarea id="ledger-csv-input" spellcheck="false" placeholder="date,ref,amount&#10;2026-03-31,INV-1001,1250.00"></textarea>
+          <label for="ledger-csv-input">Accounting ledger rows</label>
+          <textarea id="ledger-csv-input" spellcheck="false" placeholder="Paste rows from your ERP or Google Sheets, or upload above..."></textarea>
         </div>
       </div>
     </section>
 
-    <section class="action-dock" aria-label="Reconciliation execution and export controls">
-      <div style="display:flex; flex-wrap:wrap; gap:0.7rem;">
-        <button type="button" id="btn-run-reconcile" class="btn btn-primary">
-          Reconcile statement &amp; prove closing balance
-        </button>
-        <button type="button" id="btn-create-dispute" class="btn" data-result-only hidden disabled>
-          Create shareable supplier dispute packet — generates a read-only vendor link for missing PDFs
-        </button>
-      </div>
-      <div data-result-only hidden style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:center;">
-        <label for="export-target-select" style="font-size:0.81rem; font-weight:600;">ERP missing-bills CSV target:</label>
-        <select id="export-target-select" style="padding:0.48rem 0.65rem; border-radius:7px; border:1px solid var(--border-strong); font-size:0.84rem;">
-          <option value="XERO">Xero Bills &amp; Fee Adjustments CSV</option>
-          <option value="QUICKBOOKS_ONLINE">QuickBooks Online Bills CSV</option>
-          <option value="NETSUITE">NetSuite Vendor Bills CSV</option>
-          <option value="TALLY">TallyPrime Voucher Template CSV</option>
-        </select>
-        <button type="button" id="btn-export-csv" class="btn" disabled>
-          Download missing bills &amp; adjustments CSV · $19 pack or Pro
-        </button>
+    <section class="action-dock" aria-label="Reconciliation execution controls">
+      <button type="button" id="btn-run-reconcile" class="btn btn-primary">
+        Reconcile statement
+      </button>
+      <div id="status-banner" class="status-banner" role="status" style="flex:1; margin:0;">
+        Drop or paste both sides, or click a sample above.
       </div>
     </section>
 
-    <div id="status-banner" class="status-banner" role="status">
-      Paste both exports or pick a one-click sample above. Samples are free.
-    </div>
+
 
     <button type="button" class="btn btn-emerald" id="use-own" hidden>Use my own statement and ledger</button>
     <section id="proof-section" class="proof-card" data-result-only hidden aria-labelledby="proof-heading">
       <div class="proof-header">
         <div>
-          <h2 id="proof-heading" style="margin:0; font-size:1.08rem;">Closing Balance Proof</h2>
-          <p id="proof-subtitle" style="margin:0.15rem 0 0; font-size:0.83rem; color:var(--ink-muted);"></p>
+          <h2 id="proof-heading" style="margin:0; font-size:1.12rem;">Closing Balance Summary</h2>
+          <p id="proof-subtitle" style="margin:0.15rem 0 0; font-size:0.84rem; color:var(--ink-muted);"></p>
         </div>
-        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.55rem;">
-          <span id="proof-badge" class="proof-badge"></span>
-          <button type="button" id="btn-flag-ops" class="btn" style="font-size:0.78rem; padding:0.35rem 0.7rem;" data-ops-report data-ops-rule="RECON_CSV_OR_MATCH_EDGE_CASE" data-ops-detail="User flagged supplier statement or ERP ledger edge case for auto-fix">
-            Flag ERP format or matching edge case — sends anonymized diagnostic rule to PiStack engineering
-          </button>
-        </div>
+        <span id="proof-badge" class="proof-badge"></span>
       </div>
       <div class="kpi-grid" id="kpi-grid"></div>
       <div id="reconciliation-warnings" role="alert" hidden></div>
-      <div class="equation-strip" id="equation-strip"></div>
-      <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center;" aria-label="Month-end close deliverables">
-        <button type="button" id="btn-export-workpaper" class="btn btn-emerald">Download Tie-Out Workpaper (.xlsx)</button>
-        <button type="button" id="btn-export-inquiry" class="btn">Download Supplier Inquiry Email (.eml)</button>
-        <button type="button" id="btn-export-review-csv" class="btn">Download Review Schedule (.csv)</button>
-        <button type="button" id="btn-open-assistant" class="btn btn-primary">Open Live Reconciliation Assistant</button>
+      <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center;" aria-label="Primary reconciliation actions">
+        <button type="button" id="btn-export-workpaper" class="btn btn-emerald">Download Excel Workpaper</button>
+        <button type="button" id="btn-create-dispute" class="btn btn-primary" disabled>Share Vendor Dispute Link</button>
+        <button type="button" id="btn-open-assistant" class="btn">Ask Assistant</button>
       </div>
+      <details style="border-top:1px solid var(--border); padding-top:0.65rem;">
+        <summary style="cursor:pointer; font-weight:600; font-size:0.85rem; color:var(--ink-muted);">Detailed gap math, ERP bill import &amp; email draft</summary>
+        <div style="display:grid; gap:0.75rem; margin-top:0.75rem;">
+          <div class="kpi-grid" id="kpi-breakdown-grid"></div>
+          <div class="equation-strip" id="equation-strip"></div>
+          <div style="display:flex; flex-wrap:wrap; gap:0.55rem; align-items:center;">
+            <button type="button" id="btn-export-inquiry" class="btn">Supplier Inquiry Email</button>
+            <button type="button" id="btn-export-review-csv" class="btn">Exceptions CSV</button>
+            <label for="export-target-select" style="font-size:0.81rem; font-weight:600; margin-left:0.25rem;">ERP import:</label>
+            <select id="export-target-select" style="padding:0.45rem 0.6rem; border-radius:7px; border:1px solid var(--border-strong); font-size:0.83rem;">
+              <option value="XERO">Xero Bills CSV</option>
+              <option value="QUICKBOOKS_ONLINE">QuickBooks Bills CSV</option>
+              <option value="NETSUITE">NetSuite Bills CSV</option>
+              <option value="TALLY">TallyPrime CSV</option>
+            </select>
+            <button type="button" id="btn-export-csv" class="btn" disabled>Download ERP Bills CSV</button>
+            <button type="button" id="btn-flag-ops" class="btn" style="font-size:0.78rem; margin-left:auto;" data-ops-report data-ops-rule="RECON_CSV_OR_MATCH_EDGE_CASE" data-ops-detail="User flagged supplier statement or ERP ledger edge case for auto-fix">Report format issue</button>
+          </div>
+        </div>
+      </details>
       ${renderResultUpgrade(env)}
     </section>
 
@@ -1141,10 +1105,10 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         </button>
         <div style="display:flex; flex-wrap:wrap; gap:0.55rem;">
           <form method="dialog" style="margin:0;">
-            <button value="cancel" class="btn">Dismiss extractor without replacing statement pane</button>
+            <button value="cancel" class="btn">Cancel</button>
           </form>
           <button type="button" id="btn-run-extract" class="btn btn-primary" autofocus>
-            Extract &amp; verify balance equation — populates statement pane with typed CSV lines
+            Extract &amp; verify lines
           </button>
         </div>
       </div>
@@ -1181,20 +1145,18 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
   <footer>
     <div>
-      <strong>ClearRecon by <a href="https://hub.pistacks.com">PiStack</a></strong> — Supplier Statement &amp; Accounts Payable Balance Reconciliation.
+      <strong>ClearRecon by <a href="https://hub.pistacks.com">PiStack</a></strong> · <a href="/pricing">Pricing</a> · <a href="/google-sheets-addon">Google Sheets Add-on</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a>
     </div>
-    <div style="display:flex; gap:0.95rem; flex-wrap:wrap;">
-      <a href="/tally-vendor-reconciliation">TallyPrime</a>
-      <a href="/xero-supplier-statement-reconciliation">Xero</a>
-      <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
-      <a href="/google-sheets-addon">Google Sheets Add-on</a>
-      <a href="/pricing">Pricing</a>
-      ${DIAGNOSTICS.map(page => `<a href="${page.path}">${page.title}</a>`).join("")}
-            <a href="/privacy">Privacy</a>
-      <a href="/terms">Terms</a>
-      <a href="/support">Support</a>
-    </div>
-    <p>${retentionNotice}</p>
+    <details style="width:100%;">
+      <summary style="cursor:pointer;font-weight:600;">Supported ERP guides &amp; data handling</summary>
+      <div style="display:flex; gap:0.85rem; flex-wrap:wrap; margin-top:0.5rem;">
+        <a href="/tally-vendor-reconciliation">TallyPrime</a>
+        <a href="/xero-supplier-statement-reconciliation">Xero</a>
+        <a href="/quickbooks-ap-reconciliation">QuickBooks</a>
+        ${DIAGNOSTICS.map(page => `<a href="${page.path}">${page.title}</a>`).join("")}
+      </div>
+      <p style="margin:0.5rem 0 0;">${retentionNotice}</p>
+    </details>
   </footer>
 
   <script id="clearrecon-bootstrap" type="application/json">${bootstrapData}</script>
@@ -1631,19 +1593,27 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
 
         for (const element of document.querySelectorAll('[data-result-only]')) element.hidden = false;
 
-        const kpis = [
-          ['Statement Closing Balance', fmtMoney(bp.statementClosingCents, ccy)],
-          ['AP Ledger Closing Balance', fmtMoney(bp.ledgerClosingCents, ccy)],
-          ['Net Balance Gap Explained', fmtMoney(bp.targetGapCents, ccy)],
+        const topKpis = [
+          ['Vendor Statement Balance', fmtMoney(bp.statementClosingCents, ccy)],
+          ['Your AP Ledger Balance', fmtMoney(bp.ledgerClosingCents, ccy)],
+          ['Gap Explained (' + result.unmatched.length + ' items)', fmtMoney(bp.targetGapCents, ccy)],
+        ];
+        const detailKpis = [
           ['Missing Bills in Ledger', '+' + fmtMoney(bp.missingInvoicesCents, ccy)],
           ['Duplicate Vendor Charges', '+' + fmtMoney(bp.duplicateChargesCents, ccy)],
           ['Unapplied Credit Notes', '-' + fmtMoney(bp.unappliedCreditsCents, ccy)],
           ['Payments in Transit', '+' + fmtMoney(bp.paymentsInTransitCents, ccy)],
           ['Matched Fee/FX Variances', fmtMoney(bp.amountVariancesCents, ccy)],
         ];
-        document.getElementById('kpi-grid').innerHTML = kpis.map(([lbl, val]) =>
+        document.getElementById('kpi-grid').innerHTML = topKpis.map(([lbl, val]) =>
           '<div class="kpi"><span class="kpi-label">' + esc(lbl) + '</span><span class="kpi-val">' + esc(val) + '</span></div>'
         ).join('');
+        const detailGrid = document.getElementById('kpi-breakdown-grid');
+        if (detailGrid) {
+          detailGrid.innerHTML = detailKpis.map(([lbl, val]) =>
+            '<div class="kpi"><span class="kpi-label">' + esc(lbl) + '</span><span class="kpi-val">' + esc(val) + '</span></div>'
+          ).join('');
+        }
 
         const warningBox = document.getElementById('reconciliation-warnings');
         warningBox.textContent = (result.warnings || []).join(' ');
@@ -1771,7 +1741,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
           if (!resp.ok || !data.ok) {
             renderEntitlement(data.entitlement);
             setStatus(data.message || data.error || 'Reconciliation request could not complete.', 'error');
-            if (resp.status === 402) {
+            if (resp.status === 402) { if (license) license.hidden = false;
               const pack = document.createElement('a');
               pack.href = '${PACK19_CHECKOUT_URL}';
               pack.textContent = 'Buy $19 One-Time Pack (No renewal)';
@@ -2087,7 +2057,7 @@ export function renderWorkbenchHtml(env: Env, publicBaseUrl: string, page?: type
         checkoutSuccessBanner.querySelector('p').textContent = 'Continue reconciling here or return to pricing when ready.';
       } else if (params.get('checkout') === 'success' || returningId) {
         checkoutSuccessBanner.hidden = false;
-        license.open = true;
+        license.hidden = false; license.open = true;
         receiptId.value = returningId || '';
         (returningId ? email : licenseKey).focus();
       } else if (params.get('import') === '1') {
