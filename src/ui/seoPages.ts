@@ -393,7 +393,7 @@ export function renderReconSeoShell(opts: ReconSeoPageOptions): string {
 </head>
 <body>
   <div class="closing-strip" role="region" aria-label="Year-End AP Closing & MCP Availability">
-    <span><strong>Year-End AP Closing Engine:</strong> 5-pass integer-cent matching ($0.00 floating-point drift) across TallyPrime, Xero, QuickBooks, Google Sheets &amp; Claude/Cursor MCP (<code>/mcp</code>).</span>
+    <span><strong>Month-End &amp; Year-End AP Close:</strong> Penny-exact vendor statement matching across TallyPrime, Xero, QuickBooks, and Google Sheets.</span>
     <a href="${escapeHtml(PACK19_CHECKOUT_URL)}" data-upgrade-cta="seo-top-strip" data-upgrade-tier="pack19">Buy the $19 one-time pack →</a>
   </div>
   <header>
@@ -880,9 +880,8 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
           <ul>
             <li>Unlimited TallyPrime, Xero &amp; QuickBooks interactive demos</li>
             <li><strong>1 full custom supplier statement</strong> reconciliation free</li>
-            <li>5-pass integer-cent Balance Proof ($0.00 drift verification)</li>
+            <li>Penny-exact closing balance proof</li>
             <li>Shareable vendor dispute packet</li>
-            <li>Streamable HTTP MCP tools (<code>/mcp</code>) for Claude &amp; Cursor</li>
           </ul>
           <a class="cta-btn" href="/">
             <span class="cta-title">Try Free Reconciliation Tool</span>
@@ -917,14 +916,14 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
           <ul>
             <li><strong>Unlimited monthly supplier statement reconciliations</strong></li>
             <li>Persistent per-vendor wire-fee auto-write-off &amp; cutoff rules</li>
-            <li>75,000 monthly Workers AI unstructured PDF extraction tokens</li>
+            <li>PDF &amp; emailed vendor statement text extraction included</li>
             <li>Unlimited ERP CSV exports for Xero, QuickBooks and Tally</li>
             <li>Unlimited tokenized read-only supplier dispute packets</li>
-            <li>Full Web app + Google Sheets Add-on + REST &amp; MCP access</li>
+            <li>Web app + Google Sheets Add-on included</li>
           </ul>
           <a class="cta-btn cta-dark" href="${escapeHtml(polarUrl)}" data-upgrade-cta="pricing-pro" data-upgrade-tier="pro">
             <span class="cta-title">Start ClearRecon Pro — $49/mo</span>
-            <span class="cta-desc">Activate with your Polar license key</span>
+            <span class="cta-desc">Instant access after checkout</span>
           </a>
           ${priceFeedbackBlock("pro")}
         </div>
@@ -974,7 +973,7 @@ export function renderClearReconPricingPage(env: Env, publicBaseUrl: string): st
       "Free tier with unlimited ERP demos and 1 custom supplier statement reconciliation",
       "$19 One-Time Single-Period Pack with 1 non-expiring reconciliation and ERP CSV export credit (zero auto-renewal)",
       "ClearRecon Pro ($49/mo) with unlimited monthly supplier statements and persistent vendor rules",
-      "Isolated SQLite Durable Object workspace storage and HMAC-verified Polar.sh webhook activation",
+      "Private workspace storage and instant receipt-based activation",
       "Included Google Sheets Add-on compatibility and Streamable HTTP MCP server",
     ],
     faqs: [
